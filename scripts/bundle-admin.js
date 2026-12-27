@@ -13,13 +13,13 @@ try {
   const bundlerEntry = pathToFileURL(
     path.join(ROOT_DIR, 'node_modules/adminjs/lib/backend/bundler/index.js')
   ).href;
-  const { componentsBundler, generateUserComponentEntry, COMPONENTS_ENTRY_PATH } = await import(
+  const { componentsBundler, generateUserComponentEntry, ADMIN_JS_TMP_DIR } = await import(
     bundlerEntry
   );
 
   const adminJs = new AdminJS({ rootPath: '/admin', componentLoader });
   await componentsBundler.createEntry({
-    content: generateUserComponentEntry(adminJs, COMPONENTS_ENTRY_PATH),
+    content: generateUserComponentEntry(adminJs, ADMIN_JS_TMP_DIR),
   });
   await componentsBundler.build();
   console.log('[admin:bundle] Production bundle generated at .adminjs/bundle.js');

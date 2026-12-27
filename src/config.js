@@ -7,6 +7,11 @@ dotenv.config();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
 
+// Always resolve AdminJS pre-built bundle relative to project root (safe under LiteSpeed lsnode.js cwd)
+if (!process.env.ADMIN_JS_TMP_DIR) {
+  process.env.ADMIN_JS_TMP_DIR = path.join(ROOT_DIR, '.adminjs');
+}
+
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProd: (process.env.NODE_ENV || 'development') === 'production',

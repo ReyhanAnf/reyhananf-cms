@@ -81,6 +81,15 @@ app.get('/', (_req, res) => {
   });
 });
 
+// Serve pre-built AdminJS component bundle using absolute ROOT_DIR (immune to LiteSpeed cwd quirks)
+app.get('/admin/frontend/assets/components.bundle.js', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('application/javascript; charset=utf-8');
+  res.sendFile(path.join(ROOT_DIR, '.adminjs', 'bundle.js'), (err) => {
+    if (err) next(err);
+  });
+});
+
 // Mount AdminJS asynchronously (no top-level await so LiteSpeed lsnode.js can require() app.js cleanly)
 async function startServer() {
   const { adminJs, router: adminRouter } = await createAdminRouter();

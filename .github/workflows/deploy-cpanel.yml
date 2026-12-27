@@ -33,7 +33,11 @@ jobs:
           ADMIN_JS_BUNDLING: 'true'
           DATABASE_URL: mysql://build:build@127.0.0.1:3306/build
           SESSION_SECRET: ci-build-placeholder-secret-at-least-32-chars
-        run: npm run admin:bundle
+        run: |
+          npm run admin:bundle
+          ls -lh .adminjs/bundle.js
+          grep -q "SmartList" .adminjs/bundle.js
+          grep -q "SidebarNav" .adminjs/bundle.js || grep -q "rey-sidebar-brand" .adminjs/bundle.js
 
       - name: Prepare SSH key
         env:
