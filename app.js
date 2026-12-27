@@ -81,11 +81,11 @@ app.get('/', (_req, res) => {
   });
 });
 
-// Serve pre-built AdminJS component bundle using absolute ROOT_DIR (immune to LiteSpeed cwd quirks)
+// Serve pre-built AdminJS component bundle using absolute ROOT_DIR (dotfiles: 'allow' required because '.adminjs' starts with a dot)
 app.get('/admin/frontend/assets/components.bundle.js', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-cache');
   res.type('application/javascript; charset=utf-8');
-  res.sendFile(path.join(ROOT_DIR, '.adminjs', 'bundle.js'), (err) => {
+  res.sendFile(path.join(ROOT_DIR, '.adminjs', 'bundle.js'), { dotfiles: 'allow' }, (err) => {
     if (err) next(err);
   });
 });
