@@ -81,7 +81,7 @@ jobs:
               exit 1
             }
 
-      - name: Sync files to cPanel via rsync over SSH
+      - name: Sync files to cPanel via tar over SSH
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
@@ -89,19 +89,23 @@ jobs:
           CPANEL_APP_DIR: ${{ secrets.CPANEL_APP_DIR }}
         run: |
           PORT="${SSH_PORT:-22}"
-          rsync -az --human-readable \
-            --exclude '.git/' \
-            --exclude '.github/' \
-            --exclude 'node_modules/' \
-            --exclude '.env' \
-            --exclude '.env.*' \
-            --exclude 'storage/uploads/*' \
-            --exclude 'storage/skills/*' \
-            --exclude 'storage/design_assets/*' \
-            --exclude 'tmp/' \
-            --exclude '*.log' \
-            -e "ssh -i ~/.ssh/deploy_key -p ${PORT} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o PubkeyAcceptedAlgorithms=+ssh-rsa" \
-            ./ "${SSH_USER}@${SSH_HOST}:${CPANEL_APP_DIR%/}/"
+          tar -czf - \
+            --exclude='./.git' \
+            --exclude='./.github' \
+            --exclude='./node_modules' \
+            --exclude='./.env' \
+            --exclude='./.env.*' \
+            --exclude='./storage/uploads/*' \
+            --exclude='./storage/skills/*' \
+            --exclude='./storage/design_assets/*' \
+            --exclude='./tmp' \
+            --exclude='./*.log' \
+            . | ssh -i ~/.ssh/deploy_key -p "${PORT}" \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -o PubkeyAcceptedAlgorithms=+ssh-rsa \
+              "${SSH_USER}@${SSH_HOST}" \
+              "mkdir -p '${CPANEL_APP_DIR}' && tar -xzf - -C '${CPANEL_APP_DIR}'"
 
       - name: Install prod deps, migrate DB, and restart Node app
         env:
