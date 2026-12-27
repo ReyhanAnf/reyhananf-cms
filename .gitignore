@@ -1,0 +1,13 @@
+node_modules/
+.env
+.env.*
+!.env.example
+storage/uploads/*
+storage/skills/*
+storage/design_assets/*
+!storage/uploads/.gitkeep
+!storage/skills/.gitkeep
+!storage/design_assets/.gitkeep
+.adminjs/
+*.log
+.DS_Store

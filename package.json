@@ -1,0 +1,40 @@
+{
+  "name": "reyhananf-cms",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight Node.js headless CMS and Skill Registry powering reyhananf.web.id",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node app.js",
+    "dev": "node --watch app.js",
+    "db:migrate": "node scripts/migrate.js",
+    "db:seed": "node scripts/seed.js",
+    "db:seed:projects": "node scripts/seed-projects.js",
+    "db:seed:skills": "node scripts/seed-skills.js",
+    "admin:bundle": "node scripts/bundle-admin.js"
+  },
+  "dependencies": {
+    "@adminjs/express": "^6.1.1",
+    "@adminjs/sql": "^2.1.1",
+    "adminjs": "^7.8.15",
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-mysql-session": "^3.0.3",
+    "express-rate-limit": "^7.5.0",
+    "express-session": "^1.18.1",
+    "helmet": "^8.0.0",
+    "multer": "^1.4.5-lts.1",
+    "mysql2": "^3.12.0",
+    "qrcode": "^1.5.4",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sanitize-html": "^2.14.0",
+    "tinymce": "^7.6.0",
+    "zod": "^3.24.1"
+  }
+}

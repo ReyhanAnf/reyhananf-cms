@@ -1,0 +1,110 @@
+name: Deploy CMS to cPanel (SSH)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-cpanel-cms
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Pre-bundle AdminJS components in CI
+        env:
+          NODE_ENV: production
+          ADMIN_JS_BUNDLING: 'true'
+          DATABASE_URL: mysql://build:build@127.0.0.1:3306/build
+          SESSION_SECRET: ci-build-placeholder-secret-at-least-32-chars
+        run: npm run admin:bundle
+
+      - name: Prepare SSH key
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          if [ -z "$SSH_PRIVATE_KEY" ] || [ -z "$SSH_HOST" ]; then
+            echo "Missing required secrets: SSH_PRIVATE_KEY or SSH_HOST"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "${SSH_PORT:-22}" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync files to cPanel via rsync over SSH
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          CPANEL_APP_DIR: ${{ secrets.CPANEL_APP_DIR }}
+        run: |
+          PORT="${SSH_PORT:-22}"
+          rsync -az --human-readable \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude 'node_modules/' \
+            --exclude '.env' \
+            --exclude '.env.*' \
+            --exclude 'storage/uploads/*' \
+            --exclude 'storage/skills/*' \
+            --exclude 'storage/design_assets/*' \
+            --exclude 'tmp/' \
+            --exclude '*.log' \
+            -e "ssh -i ~/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=yes" \
+            ./ "${SSH_USER}@${SSH_HOST}:${CPANEL_APP_DIR%/}/"
+
+      - name: Install prod deps, migrate DB, and restart Node app
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          CPANEL_APP_DIR: ${{ secrets.CPANEL_APP_DIR }}
+          CPANEL_NODE_VENV: ${{ secrets.CPANEL_NODE_VENV }}
+        run: |
+          PORT="${SSH_PORT:-22}"
+          ssh -i ~/.ssh/deploy_key -p "${PORT}" -o StrictHostKeyChecking=yes \
+            "${SSH_USER}@${SSH_HOST}" bash -s -- "$CPANEL_APP_DIR" "$CPANEL_NODE_VENV" << 'EOF'
+            set -euo pipefail
+            APP_DIR="$1"
+            VENV_ACTIVATE="$2"
+
+            cd "$APP_DIR"
+            mkdir -p storage/uploads storage/skills storage/design_assets tmp
+
+            if [ -n "$VENV_ACTIVATE" ] && [ -f "$VENV_ACTIVATE" ]; then
+              # cPanel Setup Node.js App virtualenv
+              set +u
+              source "$VENV_ACTIVATE"
+              set -u
+            fi
+
+            echo "[deploy] Node: $(node -v) | npm: $(npm -v)"
+            npm install --omit=dev --no-audit --no-fund
+            npm run db:migrate
+            touch tmp/restart.txt
+            echo "[deploy] Restart triggered via tmp/restart.txt"
+          EOF
+
+      - name: Cleanup SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
