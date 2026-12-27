@@ -49,7 +49,37 @@ jobs:
           chmod 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          echo "[ssh] Key fingerprint check (no secret printed):"
+          ssh-keygen -lf ~/.ssh/deploy_key
+          ssh-keygen -y -P "" -f ~/.ssh/deploy_key > /dev/null || {
+            echo "::error::SSH_PRIVATE_KEY is malformed or encrypted with a passphrase."
+            exit 1
+          }
           ssh-keyscan -p "${SSH_PORT:-22}" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Verify SSH auth (diagnostics)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          PORT="${SSH_PORT:-22}"
+          echo "[ssh] Testing auth on port ${PORT}..."
+          ssh -i ~/.ssh/deploy_key -p "${PORT}" \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o PubkeyAcceptedAlgorithms=+ssh-rsa \
+            "${SSH_USER}@${SSH_HOST}" "echo SSH_AUTH_OK" || {
+              echo "[ssh] Verbose auth trace:"
+              ssh -vv -i ~/.ssh/deploy_key -p "${PORT}" \
+                -o BatchMode=yes \
+                -o IdentitiesOnly=yes \
+                -o StrictHostKeyChecking=yes \
+                -o PubkeyAcceptedAlgorithms=+ssh-rsa \
+                "${SSH_USER}@${SSH_HOST}" "exit 0" 2>&1 | grep -E "Offering|Authentications|Server accepts|Will attempt|Skipping|receive|denied|mutual|algorithm|no such" || true
+              exit 1
+            }
 
       - name: Sync files to cPanel via rsync over SSH
         env:
@@ -70,7 +100,7 @@ jobs:
             --exclude 'storage/design_assets/*' \
             --exclude 'tmp/' \
             --exclude '*.log' \
-            -e "ssh -i ~/.ssh/deploy_key -p ${PORT} -o StrictHostKeyChecking=yes" \
+            -e "ssh -i ~/.ssh/deploy_key -p ${PORT} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o PubkeyAcceptedAlgorithms=+ssh-rsa" \
             ./ "${SSH_USER}@${SSH_HOST}:${CPANEL_APP_DIR%/}/"
 
       - name: Install prod deps, migrate DB, and restart Node app
@@ -82,7 +112,10 @@ jobs:
           CPANEL_NODE_VENV: ${{ secrets.CPANEL_NODE_VENV }}
         run: |
           PORT="${SSH_PORT:-22}"
-          ssh -i ~/.ssh/deploy_key -p "${PORT}" -o StrictHostKeyChecking=yes \
+          ssh -i ~/.ssh/deploy_key -p "${PORT}" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o PubkeyAcceptedAlgorithms=+ssh-rsa \
             "${SSH_USER}@${SSH_HOST}" bash -s -- "$CPANEL_APP_DIR" "$CPANEL_NODE_VENV" << 'EOF'
             set -euo pipefail
             APP_DIR="$1"
