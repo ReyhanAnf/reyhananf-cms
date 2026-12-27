@@ -13,6 +13,7 @@ import {
   sha256Hex,
   slugify,
 } from '../lib/sanitize.js';
+import { renderCustomLogin } from './loginTemplate.js';
 
 AdminJS.registerAdapter({ Database, Resource });
 
@@ -416,6 +417,14 @@ export async function createAdminRouter() {
     ],
   });
 
+  // Replace default AdminJS login screen with custom editorial login matching reyhananf.web.id
+  adminJs.renderLogin = async (props = {}) =>
+    renderCustomLogin({
+      action: props.action || adminJs.options.loginPath,
+      errorMessage: props.errorMessage || null,
+      siteUrl: config.portfolioSiteUrl,
+    });
+
   const router = AdminJSExpress.buildAuthenticatedRouter(
     adminJs,
     {
@@ -432,6 +441,7 @@ export async function createAdminRouter() {
       },
       cookieName: 'reyhananf_cms_sid',
       cookiePassword: config.sessionSecret,
+      maxRetries: { count: 8, duration: 60 },
     },
     null,
     {
