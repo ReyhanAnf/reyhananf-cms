@@ -972,6 +972,8 @@ router.get('/profile', async (_req, res) => {
           resume_url: '',
           working_with: [],
           experiences: [],
+          tech_stack: [],
+          achievements: [],
         },
       });
       return;
@@ -990,6 +992,8 @@ router.get('/profile', async (_req, res) => {
         ...row,
         working_with: parseArr(row.working_with),
         experiences: parseArr(row.experiences),
+        tech_stack: row.tech_stack ? parseArr(row.tech_stack) : [],
+        achievements: row.achievements ? parseArr(row.achievements) : [],
       },
     });
   } catch (err) {
@@ -1023,6 +1027,60 @@ router.put('/profile', async (req, res) => {
           }))
       : [];
 
+    const isSafeUrlOrPath = (val) => {
+      if (!val) return true;
+      if (val.startsWith('/') && !val.startsWith('//')) return true;
+      return isSafeHttpUrl(val);
+    };
+
+    const techStack = Array.isArray(b.tech_stack)
+      ? b.tech_stack
+          .filter((g) => g && (g.title || (Array.isArray(g.items) && g.items.length > 0)))
+          .slice(0, 6)
+          .map((g, gIdx) => ({
+            id: String(g.id || `group-${gIdx + 1}`).trim().slice(0, 60),
+            eyebrow: String(g.eyebrow || '').trim().slice(0, 80),
+            title: String(g.title || '').trim().slice(0, 120),
+            description: String(g.description || '').trim().slice(0, 400),
+            muted: Boolean(g.muted),
+            items: Array.isArray(g.items)
+              ? g.items
+                  .filter((item) => item && String(item.name || '').trim())
+                  .slice(0, 24)
+                  .map((item) => {
+                    const logo = String(item.logo || '').trim().slice(0, 500);
+                    return {
+                      name: String(item.name || '').trim().slice(0, 80),
+                      role: String(item.role || '').trim().slice(0, 100),
+                      logo: isSafeUrlOrPath(logo) ? logo : '',
+                      monogram: String(item.monogram || '').trim().slice(0, 6),
+                      highlight: Boolean(item.highlight),
+                    };
+                  })
+              : [],
+          }))
+      : [];
+
+    const achievements = Array.isArray(b.achievements)
+      ? b.achievements
+          .filter((a) => a && String(a.title || '').trim())
+          .slice(0, 24)
+          .map((a) => {
+            const credUrl = String(a.credential_url || '').trim().slice(0, 500);
+            const imgUrl = String(a.image_url || '').trim().slice(0, 500);
+            const allowedTypes = ['cert', 'award', 'milestone'];
+            return {
+              title: String(a.title || '').trim().slice(0, 180),
+              issuer: String(a.issuer || '').trim().slice(0, 140),
+              date: String(a.date || '').trim().slice(0, 60),
+              type: allowedTypes.includes(a.type) ? a.type : 'cert',
+              credential_url: isSafeUrlOrPath(credUrl) ? credUrl : '',
+              image_url: isSafeUrlOrPath(imgUrl) ? imgUrl : '',
+              summary: String(a.summary || '').trim().slice(0, 300),
+            };
+          })
+      : [];
+
     for (const key of ['github_url', 'linkedin_url']) {
       if (b[key] && !isSafeHttpUrl(String(b[key]).trim())) {
         res.status(400).json({ error: `${key} must start with http:// or https://.` });
@@ -1033,8 +1091,8 @@ router.put('/profile', async (req, res) => {
     await query(
       `INSERT INTO site_profile (
          id, full_name, role_title, headline, headline_muted, bio, location,
-         availability, email, github_url, linkedin_url, resume_url, working_with, experiences
-       ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         availability, email, github_url, linkedin_url, resume_url, working_with, experiences, tech_stack, achievements
+       ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          full_name = VALUES(full_name),
          role_title = VALUES(role_title),
@@ -1048,7 +1106,9 @@ router.put('/profile', async (req, res) => {
          linkedin_url = VALUES(linkedin_url),
          resume_url = VALUES(resume_url),
          working_with = VALUES(working_with),
-         experiences = VALUES(experiences)`,
+         experiences = VALUES(experiences),
+         tech_stack = VALUES(tech_stack),
+         achievements = VALUES(achievements)`,
       [
         fullName,
         roleTitle,
@@ -1063,6 +1123,8 @@ router.put('/profile', async (req, res) => {
         String(b.resume_url || '').trim().slice(0, 500),
         JSON.stringify(workingWith),
         JSON.stringify(experiences),
+        JSON.stringify(techStack),
+        JSON.stringify(achievements),
       ]
     );
 

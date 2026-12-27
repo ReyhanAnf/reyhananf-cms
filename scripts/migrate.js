@@ -45,6 +45,26 @@ async function main() {
       console.log('[migrate] Added projects.gallery JSON column.');
     }
 
+    const [techStackRows] = await conn.query(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'site_profile' AND COLUMN_NAME = 'tech_stack'`,
+      [dbConfig.database]
+    );
+    if (!techStackRows[0]?.cnt) {
+      await conn.query(`ALTER TABLE site_profile ADD COLUMN tech_stack JSON NULL AFTER experiences`);
+      console.log('[migrate] Added site_profile.tech_stack JSON column.');
+    }
+
+    const [achRows] = await conn.query(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'site_profile' AND COLUMN_NAME = 'achievements'`,
+      [dbConfig.database]
+    );
+    if (!achRows[0]?.cnt) {
+      await conn.query(`ALTER TABLE site_profile ADD COLUMN achievements JSON NULL AFTER tech_stack`);
+      console.log('[migrate] Added site_profile.achievements JSON column.');
+    }
+
     console.log(`[migrate] MySQL database '${dbConfig.database}' and schema applied successfully.`);
   } finally {
     await conn.end();

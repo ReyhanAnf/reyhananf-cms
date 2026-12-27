@@ -71,6 +71,8 @@ function mapProfileRow(row) {
     resume_url: row.resume_url || '',
     working_with: parseArr(row.working_with),
     experiences: parseArr(row.experiences),
+    tech_stack: row.tech_stack ? parseArr(row.tech_stack) : null,
+    achievements: row.achievements ? parseArr(row.achievements) : null,
     updated_at: row.updated_at,
   };
 }

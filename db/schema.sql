@@ -157,6 +157,8 @@ CREATE TABLE IF NOT EXISTS site_profile (
   resume_url VARCHAR(500) NOT NULL DEFAULT '',
   working_with JSON NOT NULL,
   experiences JSON NOT NULL,
+  tech_stack JSON NULL,
+  achievements JSON NULL,
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
