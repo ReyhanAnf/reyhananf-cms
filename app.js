@@ -67,16 +67,13 @@ app.use('/api/v1/admin', sessionMiddleware, express.json({ limit: '2mb' }), admi
 // Public dynamic-domain short link redirector (/s/:code)
 app.use('/s', shortRoutes);
 
-// AdminJS dashboard (uses shared session store & cookie name)
-const { adminJs, router: adminRouter } = await createAdminRouter();
-app.use(adminJs.options.rootPath, adminRouter);
-
 app.get('/', (_req, res) => {
   res.json({
     service: 'reyhananf-cms',
     site: config.portfolioSiteUrl,
     endpoints: {
       health: '/api/v1/health',
+      profile: '/api/v1/profile',
       portfolio: '/api/v1/portfolio',
       skills: '/api/v1/skills/registry.json',
       admin: '/admin',
@@ -84,14 +81,25 @@ app.get('/', (_req, res) => {
   });
 });
 
-app.use((err, _req, res, _next) => {
-  console.error('[server] Unhandled error:', err);
-  res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
-});
+// Mount AdminJS asynchronously (no top-level await so LiteSpeed lsnode.js can require() app.js cleanly)
+async function startServer() {
+  const { adminJs, router: adminRouter } = await createAdminRouter();
+  app.use(adminJs.options.rootPath, adminRouter);
 
-app.listen(config.port, () => {
-  console.log(`[reyhananf-cms] Listening on port ${config.port}`);
-  console.log(`[reyhananf-cms] AdminJS available at ${adminJs.options.rootPath}`);
+  app.use((err, _req, res, _next) => {
+    console.error('[server] Unhandled error:', err);
+    res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  });
+
+  app.listen(config.port, () => {
+    console.log(`[reyhananf-cms] Listening on port ${config.port}`);
+    console.log(`[reyhananf-cms] AdminJS available at ${adminJs.options.rootPath}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[reyhananf-cms] Fatal startup error:', err);
+  process.exit(1);
 });
 
 export default app;
