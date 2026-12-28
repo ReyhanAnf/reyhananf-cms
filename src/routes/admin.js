@@ -1,10 +1,11 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { config } from '../config.js';
+import { ROOT_DIR, config } from '../config.js';
 import { query } from '../db.js';
 import { isSafeHttpUrl, normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
 import { triggerPublishWorkflow } from '../lib/github.js';
@@ -866,7 +867,7 @@ router.get('/search', async (req, res) => {
       return;
     }
     const like = `%${q}%`;
-    const [projects, articles, refs, skills, links, vaultItems, ideas] = await Promise.all([
+    const [projects, articles, refs, skills, links, vaultItems, ideas, specProjects, specs] = await Promise.all([
       query(
         `SELECT id, title, kind, status FROM projects WHERE title LIKE ? OR slug LIKE ? OR summary LIKE ? ORDER BY updated_at DESC LIMIT 5`,
         [like, like, like]
@@ -894,6 +895,14 @@ router.get('/search', async (req, res) => {
       query(
         `SELECT id, kind, stage, title, hook FROM ideas WHERE title LIKE ? OR hook LIKE ? OR notes LIKE ? ORDER BY updated_at DESC LIMIT 5`,
         [like, like, like]
+      ),
+      query(
+        `SELECT id, slug, name, repo_name FROM spec_projects WHERE name LIKE ? OR slug LIKE ? OR repo_name LIKE ? ORDER BY updated_at DESC LIMIT 5`,
+        [like, like, like]
+      ),
+      query(
+        `SELECT id, slug, title, repo_name, stage FROM spec_workspaces WHERE title LIKE ? OR slug LIKE ? OR repo_name LIKE ? OR summary LIKE ? ORDER BY updated_at DESC LIMIT 5`,
+        [like, like, like, like]
       ),
     ]);
 
@@ -943,6 +952,18 @@ router.get('/search', async (req, res) => {
           title: r.title,
           subtitle: r.hook || r.kind,
           href: '/admin/pages/ideas',
+        })),
+        ...specProjects.map((r) => ({
+          type: 'Spec Project',
+          title: r.name,
+          subtitle: r.repo_name || r.slug,
+          href: '/admin/pages/specs',
+        })),
+        ...specs.map((r) => ({
+          type: `Spec / ${r.stage}`,
+          title: r.title,
+          subtitle: r.repo_name || r.slug,
+          href: '/admin/pages/specs',
         })),
       ],
     });
@@ -1454,6 +1475,8 @@ router.get('/export/all', async (_req, res) => {
       siteProfile,
       vaultItems,
       ideas,
+      specProjects,
+      specWorkspaces,
     ] = await Promise.all([
       query(`SELECT * FROM projects ORDER BY sort_order ASC, id DESC`),
       query(`SELECT * FROM articles ORDER BY id DESC`),
@@ -1466,6 +1489,8 @@ router.get('/export/all', async (_req, res) => {
       query(`SELECT * FROM site_profile WHERE id = 1 LIMIT 1`),
       query(`SELECT * FROM vault_items ORDER BY is_pinned DESC, id DESC`),
       query(`SELECT * FROM ideas ORDER BY id DESC`),
+      query(`SELECT * FROM spec_projects ORDER BY updated_at DESC, id DESC`),
+      query(`SELECT * FROM spec_workspaces ORDER BY updated_at DESC, id DESC`),
     ]);
 
     const generatedAt = new Date().toISOString();
@@ -1495,6 +1520,8 @@ router.get('/export/all', async (_req, res) => {
       site_profile: siteProfile[0] || null,
       vault_items: vaultItems,
       ideas,
+      spec_projects: specProjects,
+      spec_workspaces: specWorkspaces,
     };
 
     const readmeLines = [
@@ -1536,6 +1563,8 @@ router.get('/export/all', async (_req, res) => {
       { name: 'data/site_profile.json', data: JSON.stringify(siteProfile[0] || null, null, 2) },
       { name: 'data/vault_items.json', data: JSON.stringify(vaultItems, null, 2) },
       { name: 'data/ideas.json', data: JSON.stringify(ideas, null, 2) },
+      { name: 'data/spec_projects.json', data: JSON.stringify(specProjects, null, 2) },
+      { name: 'data/spec_workspaces.json', data: JSON.stringify(specWorkspaces, null, 2) },
     ];
 
     // Include uploaded cover images from storage/uploads
@@ -1591,6 +1620,699 @@ router.get('/export/all', async (_req, res) => {
   } catch (err) {
     console.error('[admin/export/all] Error:', err);
     res.status(500).json({ error: 'Failed to export full backup ZIP.' });
+  }
+});
+
+// -------------------------
+// Spec Studio Workspaces CRUD & ZIP Export
+// -------------------------
+const SPEC_STAGES = new Set(['discovery', 'spec', 'approved', 'in_progress', 'audit', 'done']);
+const SPEC_MODES = new Set(['lite', 'full']);
+const SPEC_STACK_HINTS = {
+  'laravel-livewire': {
+    label: 'Laravel + Livewire / Vue / Blade',
+    recon: 'Periksa routes/web.php, routes/api.php, app/Http/Controllers, app/Livewire, app/Models, dan database/migrations.',
+    verify: 'php artisan test',
+  },
+  'nodejs-express': {
+    label: 'Node.js + Express',
+    recon: 'Periksa src/routes, src/config.js, middleware, schema DB, dan package.json.',
+    verify: 'npm test',
+  },
+  'go-backend': {
+    label: 'Go Backend',
+    recon: 'Periksa cmd/, internal/, handler HTTP, repository/store, dan go.mod.',
+    verify: 'go test ./...',
+  },
+  'nextjs-web': {
+    label: 'Next.js / Frontend',
+    recon: 'Periksa src/app atau pages/, components/, lib/api, dan build config.',
+    verify: 'npm run build',
+  },
+  general: {
+    label: 'General / Multi-stack',
+    recon: 'Periksa entry point, konfigurasi utama, modul bisnis, dan test suite.',
+    verify: 'Jalankan test suite utama proyek.',
+  },
+};
+
+function parseJsonArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function normalizeSpecProject(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: row.name,
+    repo_name: row.repo_name || '',
+    stack_preset: row.stack_preset || 'laravel-livewire',
+    description: row.description || '',
+    rules_md: row.rules_md || '',
+    architecture_md: row.architecture_md || '',
+    spec_count: row.spec_count !== undefined ? Number(row.spec_count) : undefined,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function buildProjectStarterRules({ name, repoName, stackPreset }) {
+  const repo = repoName || name;
+  const templates = {
+    'laravel-livewire': {
+      rules_md: `# Rules: ${name} (Laravel + Livewire / Vue / Blade)
+- **Target Repo:** ${repo}
+- **Correctness & Blast Radius:** Ubah seminimal mungkin sesuai scope task. Jangan refactor modul lain tanpa diminta.
+- **Validation & Security:**
+  - Wajib pakai Form Request atau validasi eksplisit di boundary (controller / Livewire action).
+  - Wajib authorization check (Policy / Gate / middleware) pada semua endpoint yang mengakses resource user/tenant.
+  - Dilarang raw SQL string interpolation; selalu gunakan Eloquent / Query Builder binding.
+- **Database & Migration:**
+  - Migration harus aman di-rollback (method \`down()\` jelas) dan tambahkan index pada foreign key / kolom filter utama.
+  - Hindari N+1 query dengan eager loading (\`with()\`).
+- **Testing & Verifikasi:** Tambah test relevan lalu jalankan \`php artisan test\`.`,
+      architecture_md: `# Architecture: ${name}
+- **Recon Awal:** Cek \`routes/web.php\`, \`routes/api.php\`, \`app/Http/Controllers/\`, \`app/Livewire/\`, \`app/Models/\`, \`app/Services/\`, \`database/migrations/\`, dan \`tests/\`.
+- **Pola Layer:** Route -> Controller / Livewire Component (tipis) -> Action / Service -> Eloquent Model / DB.`,
+    },
+    'nodejs-express': {
+      rules_md: `# Rules: ${name} (Node.js + Express)
+- **Target Repo:** ${repo}
+- **ESM & Error Handling:** Gunakan \`async/await\` dengan \`try/catch\`, kembalikan error HTTP terstruktur tanpa membocorkan stack trace / SQL / secret.
+- **Validation & Security:** Validasi input di boundary, pakai parameterized SQL (\`?\`), rate limit + \`crypto.timingSafeEqual\` untuk token privat, dan cegah path traversal.
+- **Testing & Verifikasi:** Jalankan \`node --check\` dan \`npm test\`.`,
+      architecture_md: `# Architecture: ${name}
+- **Recon Awal:** Cek \`app.js\` / \`src/index.js\`, \`src/config.js\`, \`src/db.js\`, \`src/routes/\`, \`src/lib/\`, dan \`package.json\`.
+- **Pola Layer:** Express Router -> Service/Helper -> MySQL Pool.`,
+    },
+    'go-backend': {
+      rules_md: `# Rules: ${name} (Go Backend)
+- **Target Repo:** ${repo}
+- **Idiomatic Go:** Tangani semua error secara eksplisit (\`fmt.Errorf("...: %w", err)\`), teruskan \`context.Context\` dengan timeout, dan jaga graceful shutdown.
+- **Security:** Validasi input request, gunakan parameterized SQL, dan jangan hardcode secret.
+- **Testing & Verifikasi:** Jalankan \`go test ./...\` dan \`go vet ./...\`.`,
+      architecture_md: `# Architecture: ${name}
+- **Recon Awal:** Cek \`go.mod\`, \`cmd/\`, \`internal/handler/\`, \`internal/service/\`, \`internal/repository/\`, dan file config.
+- **Prinsip Dependency:** Handler -> Service -> Repository.`,
+    },
+    'nextjs-web': {
+      rules_md: `# Rules: ${name} (Next.js / Frontend)
+- **Target Repo:** ${repo}
+- **Design Discipline:** Konsisten dengan design tokens yang ada; tangani loading, empty, error, dan offline fallback state.
+- **Security & A11y:** Jangan taruh secret di \`NEXT_PUBLIC_*\`; jaga semantic HTML, kontras, dan keyboard focus.
+- **Testing & Verifikasi:** Jalankan \`npm run build\`.`,
+      architecture_md: `# Architecture: ${name}
+- **Recon Awal:** Cek \`src/app/\` (atau \`pages/\`), \`components/\`, \`lib/\`, \`data/\`, \`public/\`, dan \`next.config.*\`.`,
+    },
+    general: {
+      rules_md: `# Rules: ${name}
+- **Target Repo:** ${repo}
+- Minimalkan blast radius; ikuti pola dan utilitas yang sudah ada di codebase.
+- Validasi semua input di boundary dan tangani error secara eksplisit.
+- Jangan ubah schema DB / kontrak API publik tanpa mencatat perubahan dan persetujuan.`,
+      architecture_md: `# Architecture: ${name}
+- **Recon Awal:** Periksa entry point, konfigurasi utama, modul bisnis, dan test suite.`,
+    },
+  };
+  return templates[stackPreset] || templates.general;
+}
+
+function normalizeSpecWorkspace(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    project_id: row.project_id ? Number(row.project_id) : null,
+    project_name: row.project_name || null,
+    project_slug: row.project_slug || null,
+    slug: row.slug,
+    title: row.title,
+    repo_name: row.repo_name || '',
+    stack_preset: row.stack_preset || 'laravel-livewire',
+    mode: SPEC_MODES.has(row.mode) ? row.mode : 'full',
+    stage: SPEC_STAGES.has(row.stage) ? row.stage : 'discovery',
+    summary: row.summary || '',
+    prd_md: row.prd_md || '',
+    spec_md: row.spec_md || '',
+    flow_md: row.flow_md || '',
+    tasks_json: parseJsonArray(row.tasks_json),
+    changes_json: parseJsonArray(row.changes_json),
+    tags: normalizeStringArray(row.tags),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function buildSpecStarterTemplates({ title, slug, repoName, stackPreset, summary }) {
+  const hint = SPEC_STACK_HINTS[stackPreset] || SPEC_STACK_HINTS.general;
+  const repoLabel = repoName || slug;
+  const dateIso = new Date().toISOString().slice(0, 10);
+  const desc = summary || 'Tuliskan masalah utama, konteks bisnis, dan target hasil dari fitur ini.';
+
+  return {
+    prd_md: `# PRD: ${title} (\`${slug}\`)
+
+- **Target Repo:** ${repoLabel}
+- **Stack:** ${hint.label}
+- **Tanggal:** ${dateIso}
+
+## 1. Latar Belakang & Masalah
+${desc}
+
+## 2. Tujuan (Goals)
+- [ ] Tujuan utama 1
+- [ ] Tujuan utama 2
+
+## 3. Non-Goals (Di Luar Scope)
+- Hal yang sengaja tidak dikerjakan pada iterasi ini.
+
+## 4. Aktor & User Stories
+- Sebagai [aktor], saya ingin [aksi] agar [manfaat].
+
+## 5. Open Questions & Asumsi
+- [ ] Pertanyaan bisnis/teknis yang perlu dikonfirmasi sebelum coding.
+`,
+    spec_md: `# SPEC: ${title} (\`${slug}\`)
+
+- **Stack:** ${hint.label}
+- **Recon Awal:** ${hint.recon}
+
+## 1. File / Modul Terdampak
+- File baru: ...
+- File diubah: ...
+
+## 2. Kontrak API / Interface
+- Endpoint / Action: ...
+- Request: ...
+- Response \`200\`: ...
+- Error Matrix: \`400\`, \`401\`, \`403\`, \`404\`, \`422\`, \`500\`
+
+## 3. Database & Migrasi
+- Tidak ada / rincian tabel, kolom, index, dan migrasi idempotent.
+
+## 4. Validasi, Keamanan & Edge Cases
+- Validasi input di boundary: ...
+- Auth / permission: ...
+- Edge cases (null, kosong, duplikat, timeout): ...
+
+## 5. Verifikasi & Acceptance Criteria
+- Perintah verifikasi: \`${hint.verify}\`
+1. *Given* ..., *When* ..., *Then* ...
+`,
+    flow_md: `# FLOW: ${title} (\`${slug}\`)
+
+\`\`\`mermaid
+flowchart TD
+    A["Trigger / Request"] --> B{"Valid?"}
+    B -- "Ya" --> C["Proses Bisnis"]
+    B -- "Tidak" --> D["Error Response"]
+    C --> E["Simpan & Return Result"]
+\`\`\`
+
+## Failure Paths & Fallback
+| Kondisi Gagal | Perilaku |
+| --- | --- |
+| Input tidak valid | Return error terstruktur |
+| External service timeout | Fail gracefully + log |
+`,
+  };
+}
+
+function renderTasksMarkdown(ws) {
+  const lines = [`# TASKS: ${ws.title} (\`${ws.slug}\`)`, ''];
+  if (!ws.tasks_json.length) {
+    lines.push('Belum ada task.');
+  } else {
+    for (const t of ws.tasks_json) {
+      const box = t.done ? '[x]' : '[ ]';
+      const files = t.files ? ` (files: ${t.files})` : '';
+      lines.push(`- ${box} ${t.id}: ${t.title}${files}`);
+    }
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+function renderChangesMarkdown(ws) {
+  const lines = [`# CHANGES: ${ws.title} (\`${ws.slug}\`)`, '', 'Log delta bug, spec_gap, dan change_request.', ''];
+  if (!ws.changes_json.length) {
+    lines.push('Belum ada entri perubahan.');
+  } else {
+    for (const c of ws.changes_json) {
+      lines.push(`## ${c.id || 'CR'} | ${c.date || ''} | ${c.type || 'change_request'} | status: ${c.status || 'proposed'}`);
+      lines.push(`- **Judul:** ${c.title || ''}`);
+      lines.push(`- **Trigger:** ${c.trigger || ''}`);
+      lines.push(`- **Dampak Dokumen:** ${c.doc_impact || '-'}`);
+      lines.push(`- **Dampak Kode:** ${c.code_impact || '-'}`);
+      lines.push('');
+    }
+  }
+  return lines.join('\n');
+}
+
+router.get('/spec-projects', async (_req, res) => {
+  try {
+    const rows = await query(
+      `SELECT p.*, COUNT(w.id) AS spec_count
+       FROM spec_projects p
+       LEFT JOIN spec_workspaces w ON w.project_id = p.id
+       GROUP BY p.id
+       ORDER BY p.updated_at DESC, p.id DESC`
+    );
+    res.json({ items: rows.map(normalizeSpecProject) });
+  } catch (err) {
+    console.error('[admin/spec-projects GET] Error:', err);
+    res.status(500).json({ error: 'Failed to load master projects.' });
+  }
+});
+
+router.post('/spec-projects', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim().slice(0, 180);
+    if (!name) {
+      res.status(400).json({ error: 'Project name is required.' });
+      return;
+    }
+    const slug = slugify(b.slug || name).slice(0, 120);
+    if (!slug) {
+      res.status(400).json({ error: 'Valid slug is required.' });
+      return;
+    }
+    const repoName = String(b.repo_name || '').trim().slice(0, 160);
+    const stackPreset = Object.prototype.hasOwnProperty.call(SPEC_STACK_HINTS, b.stack_preset)
+      ? b.stack_preset
+      : 'laravel-livewire';
+    const description = String(b.description || '').trim().slice(0, 2000);
+    const starters = buildProjectStarterRules({ name, repoName, stackPreset });
+    const rulesMd = typeof b.rules_md === 'string' && b.rules_md.trim() ? b.rules_md : starters.rules_md;
+    const archMd = typeof b.architecture_md === 'string' && b.architecture_md.trim()
+      ? b.architecture_md
+      : starters.architecture_md;
+
+    const result = await query(
+      `INSERT INTO spec_projects (slug, name, repo_name, stack_preset, description, rules_md, architecture_md)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [slug, name, repoName, stackPreset, description, rulesMd, archMd]
+    );
+    const rows = await query(`SELECT *, 0 AS spec_count FROM spec_projects WHERE id = ? LIMIT 1`, [result.insertId]);
+    res.status(201).json({ item: normalizeSpecProject(rows[0]) });
+  } catch (err) {
+    if (err && err.code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'A master project with that slug already exists.' });
+      return;
+    }
+    console.error('[admin/spec-projects POST] Error:', err);
+    res.status(500).json({ error: 'Failed to create master project.' });
+  }
+});
+
+router.patch('/spec-projects/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+    const existingRows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [id]);
+    if (!existingRows.length) {
+      res.status(404).json({ error: 'Master project not found.' });
+      return;
+    }
+    const cur = existingRows[0];
+    const b = req.body || {};
+
+    const name = b.name !== undefined ? String(b.name).trim().slice(0, 180) : cur.name;
+    if (!name) {
+      res.status(400).json({ error: 'Project name cannot be empty.' });
+      return;
+    }
+    const repoName = b.repo_name !== undefined ? String(b.repo_name).trim().slice(0, 160) : (cur.repo_name || '');
+    const stackPreset = b.stack_preset !== undefined && Object.prototype.hasOwnProperty.call(SPEC_STACK_HINTS, b.stack_preset)
+      ? b.stack_preset
+      : (cur.stack_preset || 'laravel-livewire');
+    const description = b.description !== undefined ? String(b.description).trim().slice(0, 2000) : (cur.description || '');
+    const rulesMd = b.rules_md !== undefined ? String(b.rules_md) : (cur.rules_md || '');
+    const archMd = b.architecture_md !== undefined ? String(b.architecture_md) : (cur.architecture_md || '');
+
+    await query(
+      `UPDATE spec_projects
+       SET name = ?, repo_name = ?, stack_preset = ?, description = ?, rules_md = ?, architecture_md = ?
+       WHERE id = ?`,
+      [name, repoName, stackPreset, description, rulesMd, archMd, id]
+    );
+    const rows = await query(
+      `SELECT p.*, COUNT(w.id) AS spec_count
+       FROM spec_projects p
+       LEFT JOIN spec_workspaces w ON w.project_id = p.id
+       WHERE p.id = ?
+       GROUP BY p.id
+       LIMIT 1`,
+      [id]
+    );
+    res.json({ item: normalizeSpecProject(rows[0]) });
+  } catch (err) {
+    console.error('[admin/spec-projects PATCH] Error:', err);
+    res.status(500).json({ error: 'Failed to update master project.' });
+  }
+});
+
+router.delete('/spec-projects/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid project ID.' });
+      return;
+    }
+    await query(`DELETE FROM spec_projects WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[admin/spec-projects DELETE] Error:', err);
+    res.status(500).json({ error: 'Failed to delete master project.' });
+  }
+});
+
+router.get('/specs/mcp-info', async (_req, res) => {
+  try {
+    const [skillRows, connRows] = await Promise.all([
+      query(`SELECT id, slug, version, package_file, status FROM skills WHERE slug = 'spec-studio-workflow' LIMIT 1`),
+      query(
+        `SELECT id, client_id, client_name, hostname, workspace_path, last_action, ip_address, last_seen_at,
+                (TIMESTAMPDIFF(SECOND, last_seen_at, NOW()) <= 180) AS is_online
+         FROM mcp_connections
+         ORDER BY last_seen_at DESC
+         LIMIT 20`
+      ).catch(() => []),
+    ]);
+    const sk = skillRows[0] || null;
+    const mcpEntry = path.join(ROOT_DIR, 'tools', 'spec-mcp', 'src', 'index.js').replace(/\\/g, '/');
+    const wsRoot = ROOT_DIR.replace(/\\/g, '/');
+    const connections = (Array.isArray(connRows) ? connRows : []).map((r) => ({
+      ...r,
+      is_online: Boolean(r.is_online),
+    }));
+
+    res.json({
+      token_configured: Boolean(config.vaultApiToken),
+      cms_base_url: config.cmsBaseUrl,
+      mcp_entry_path: mcpEntry,
+      workspace_root: wsRoot,
+      online_count: connections.filter((c) => c.is_online).length,
+      connections,
+      skill: {
+        slug: 'spec-studio-workflow',
+        seeded: Boolean(sk),
+        version: sk?.version || '1.0.0',
+        has_zip: Boolean(sk?.package_file),
+      },
+    });
+  } catch (err) {
+    console.error('[admin/specs/mcp-info GET] Error:', err);
+    res.status(500).json({ error: 'Failed to load MCP connection info.' });
+  }
+});
+
+const revealTokenLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Terlalu banyak percobaan. Coba lagi dalam 15 menit.' },
+});
+
+router.post('/specs/reveal-token', revealTokenLimiter, async (req, res) => {
+  try {
+    const adminId = req.session?.adminUser?.id;
+    if (!adminId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (!config.vaultApiToken) {
+      res.status(404).json({ error: 'VAULT_API_TOKEN belum diset di file .env server.' });
+      return;
+    }
+    const password = String(req.body?.password || '');
+    if (!password) {
+      res.status(400).json({ error: 'Masukkan password akun admin terlebih dulu.' });
+      return;
+    }
+    const rows = await query(`SELECT id, password_hash FROM users WHERE id = ? LIMIT 1`, [adminId]);
+    if (!rows.length) {
+      res.status(401).json({ error: 'Akun admin tidak ditemukan.' });
+      return;
+    }
+    const match = await bcrypt.compare(password, rows[0].password_hash);
+    if (!match) {
+      res.status(403).json({ error: 'Password salah.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.json({ token: config.vaultApiToken });
+  } catch (err) {
+    console.error('[admin/specs/reveal-token POST] Error:', err?.message || 'Error');
+    res.status(500).json({ error: 'Gagal memverifikasi password.' });
+  }
+});
+
+router.delete('/specs/mcp-connections/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid connection ID.' });
+      return;
+    }
+    await query(`DELETE FROM mcp_connections WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[admin/specs/mcp-connections DELETE] Error:', err);
+    res.status(500).json({ error: 'Failed to remove connection record.' });
+  }
+});
+
+router.get('/specs', async (req, res) => {
+  try {
+    const projectIdParam = req.query.project_id !== undefined ? Number(req.query.project_id) : null;
+    const params = [];
+    let whereSql = '';
+    if (Number.isFinite(projectIdParam) && projectIdParam > 0) {
+      whereSql = 'WHERE w.project_id = ?';
+      params.push(projectIdParam);
+    }
+    const rows = await query(
+      `SELECT w.*, p.name AS project_name, p.slug AS project_slug
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       ${whereSql}
+       ORDER BY w.updated_at DESC, w.id DESC`,
+      params
+    );
+    res.json({ items: rows.map(normalizeSpecWorkspace) });
+  } catch (err) {
+    console.error('[admin/specs GET] Error:', err);
+    res.status(500).json({ error: 'Failed to load spec workspaces.' });
+  }
+});
+
+router.post('/specs', async (req, res) => {
+  try {
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 200);
+    if (!title) {
+      res.status(400).json({ error: 'Project / feature title is required.' });
+      return;
+    }
+    const slug = slugify(b.slug || title).slice(0, 120);
+    if (!slug) {
+      res.status(400).json({ error: 'Valid slug is required.' });
+      return;
+    }
+
+    let projectId = null;
+    let projRow = null;
+    if (b.project_id !== undefined && b.project_id !== null && b.project_id !== '') {
+      const parsedId = Number(b.project_id);
+      if (Number.isFinite(parsedId) && parsedId > 0) {
+        const projRows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [parsedId]);
+        if (projRows.length) {
+          projRow = projRows[0];
+          projectId = projRow.id;
+        }
+      }
+    }
+
+    const repoName = String(b.repo_name || (projRow ? projRow.repo_name : '') || '').trim().slice(0, 160);
+    const preferredStack = b.stack_preset || (projRow ? projRow.stack_preset : 'laravel-livewire');
+    const stackPreset = Object.prototype.hasOwnProperty.call(SPEC_STACK_HINTS, preferredStack)
+      ? preferredStack
+      : 'laravel-livewire';
+    const mode = SPEC_MODES.has(b.mode) ? b.mode : 'full';
+    const stage = SPEC_STAGES.has(b.stage) ? b.stage : 'discovery';
+    const summary = String(b.summary || '').trim().slice(0, 2000);
+    const starters = buildSpecStarterTemplates({ title, slug, repoName, stackPreset, summary });
+
+    const prdMd = typeof b.prd_md === 'string' && b.prd_md.trim() ? b.prd_md : starters.prd_md;
+    const specMd = typeof b.spec_md === 'string' && b.spec_md.trim() ? b.spec_md : starters.spec_md;
+    const flowMd = typeof b.flow_md === 'string' && b.flow_md.trim() ? b.flow_md : starters.flow_md;
+    const tasksJson = JSON.stringify(parseJsonArray(b.tasks_json));
+    const changesJson = JSON.stringify(parseJsonArray(b.changes_json));
+    const tags = JSON.stringify(normalizeStringArray(b.tags));
+
+    const result = await query(
+      `INSERT INTO spec_workspaces (project_id, slug, title, repo_name, stack_preset, mode, stage, summary, prd_md, spec_md, flow_md, tasks_json, changes_json, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [projectId, slug, title, repoName, stackPreset, mode, stage, summary, prdMd, specMd, flowMd, tasksJson, changesJson, tags]
+    );
+    const rows = await query(
+      `SELECT w.*, p.name AS project_name, p.slug AS project_slug
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [result.insertId]
+    );
+    res.status(201).json({ item: normalizeSpecWorkspace(rows[0]) });
+  } catch (err) {
+    if (err && err.code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'A spec workspace with that slug already exists.' });
+      return;
+    }
+    console.error('[admin/specs POST] Error:', err);
+    res.status(500).json({ error: 'Failed to create spec workspace.' });
+  }
+});
+
+router.patch('/specs/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid spec workspace ID.' });
+      return;
+    }
+    const existingRows = await query(`SELECT * FROM spec_workspaces WHERE id = ? LIMIT 1`, [id]);
+    if (!existingRows.length) {
+      res.status(404).json({ error: 'Spec workspace not found.' });
+      return;
+    }
+    const cur = existingRows[0];
+    const b = req.body || {};
+
+    const title = b.title !== undefined ? String(b.title).trim().slice(0, 200) : cur.title;
+    if (!title) {
+      res.status(400).json({ error: 'Title cannot be empty.' });
+      return;
+    }
+    let projectId = cur.project_id || null;
+    if (b.project_id !== undefined) {
+      if (b.project_id === null || b.project_id === '') {
+        projectId = null;
+      } else {
+        const parsedId = Number(b.project_id);
+        projectId = Number.isFinite(parsedId) && parsedId > 0 ? parsedId : null;
+      }
+    }
+    const repoName = b.repo_name !== undefined ? String(b.repo_name).trim().slice(0, 160) : (cur.repo_name || '');
+    const stackPreset = b.stack_preset !== undefined && Object.prototype.hasOwnProperty.call(SPEC_STACK_HINTS, b.stack_preset)
+      ? b.stack_preset
+      : (cur.stack_preset || 'laravel-livewire');
+    const mode = b.mode !== undefined && SPEC_MODES.has(b.mode) ? b.mode : cur.mode;
+    const stage = b.stage !== undefined && SPEC_STAGES.has(b.stage) ? b.stage : cur.stage;
+    const summary = b.summary !== undefined ? String(b.summary).trim().slice(0, 2000) : (cur.summary || '');
+    const prdMd = b.prd_md !== undefined ? String(b.prd_md) : (cur.prd_md || '');
+    const specMd = b.spec_md !== undefined ? String(b.spec_md) : (cur.spec_md || '');
+    const flowMd = b.flow_md !== undefined ? String(b.flow_md) : (cur.flow_md || '');
+    const tasksJson = b.tasks_json !== undefined
+      ? JSON.stringify(parseJsonArray(b.tasks_json))
+      : JSON.stringify(parseJsonArray(cur.tasks_json));
+    const changesJson = b.changes_json !== undefined
+      ? JSON.stringify(parseJsonArray(b.changes_json))
+      : JSON.stringify(parseJsonArray(cur.changes_json));
+    const tags = b.tags !== undefined
+      ? JSON.stringify(normalizeStringArray(b.tags))
+      : JSON.stringify(normalizeStringArray(cur.tags));
+
+    await query(
+      `UPDATE spec_workspaces
+       SET project_id = ?, title = ?, repo_name = ?, stack_preset = ?, mode = ?, stage = ?, summary = ?,
+           prd_md = ?, spec_md = ?, flow_md = ?, tasks_json = ?, changes_json = ?, tags = ?
+       WHERE id = ?`,
+      [projectId, title, repoName, stackPreset, mode, stage, summary, prdMd, specMd, flowMd, tasksJson, changesJson, tags, id]
+    );
+    const rows = await query(
+      `SELECT w.*, p.name AS project_name, p.slug AS project_slug
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [id]
+    );
+    res.json({ item: normalizeSpecWorkspace(rows[0]) });
+  } catch (err) {
+    console.error('[admin/specs PATCH] Error:', err);
+    res.status(500).json({ error: 'Failed to update spec workspace.' });
+  }
+});
+
+router.delete('/specs/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid spec workspace ID.' });
+      return;
+    }
+    await query(`DELETE FROM spec_workspaces WHERE id = ?`, [id]);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[admin/specs DELETE] Error:', err);
+    res.status(500).json({ error: 'Failed to delete spec workspace.' });
+  }
+});
+
+router.get('/specs/:id/export.zip', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid spec workspace ID.' });
+      return;
+    }
+    const rows = await query(
+      `SELECT w.*, p.name AS project_name, p.slug AS project_slug, p.rules_md AS project_rules_md
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [id]
+    );
+    if (!rows.length) {
+      res.status(404).json({ error: 'Spec workspace not found.' });
+      return;
+    }
+    const ws = normalizeSpecWorkspace(rows[0]);
+    const entries = [
+      { name: 'PRD.md', data: ws.prd_md || `# PRD: ${ws.title}\n` },
+      { name: 'SPEC.md', data: ws.spec_md || `# SPEC: ${ws.title}\n` },
+      { name: 'FLOW.md', data: ws.flow_md || `# FLOW: ${ws.title}\n` },
+      { name: 'TASKS.md', data: renderTasksMarkdown(ws) },
+      { name: 'CHANGES.md', data: renderChangesMarkdown(ws) },
+    ];
+    if (rows[0].project_rules_md && String(rows[0].project_rules_md).trim()) {
+      entries.push({ name: 'PROJECT-RULES.md', data: String(rows[0].project_rules_md) });
+    }
+    const zipBuf = buildZipBuffer(entries);
+    res
+      .setHeader('Content-Type', 'application/zip')
+      .setHeader('Content-Disposition', `attachment; filename="${ws.slug}-spec-pack.zip"`)
+      .setHeader('Content-Length', String(zipBuf.length))
+      .send(zipBuf);
+  } catch (err) {
+    console.error('[admin/specs/export] Error:', err);
+    res.status(500).json({ error: 'Failed to export spec pack ZIP.' });
   }
 });
 

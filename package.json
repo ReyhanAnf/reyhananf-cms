@@ -14,6 +14,9 @@
     "db:seed": "node scripts/seed.js",
     "db:seed:projects": "node scripts/seed-projects.js",
     "db:seed:skills": "node scripts/seed-skills.js",
+    "db:seed:spec-skill": "node scripts/seed-spec-skill.js",
+    "db:seed:spec-projects": "node scripts/seed-spec-projects.js",
+    "db:seed:vault": "node scripts/seed-vault-prompts.js",
     "admin:bundle": "node scripts/bundle-admin.js"
   },
   "dependencies": {

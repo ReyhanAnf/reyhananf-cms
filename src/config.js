@@ -25,6 +25,7 @@ export const config = {
     .map((o) => o.trim())
     .filter(Boolean),
   databaseUrl: process.env.DATABASE_URL || '',
+  vaultApiToken: (process.env.VAULT_API_TOKEN || '').trim(),
   pgSsl: process.env.PG_SSL === 'true',
   uploadDir: path.resolve(ROOT_DIR, process.env.UPLOAD_DIR || 'storage/uploads'),
   skillFilesDir: path.resolve(ROOT_DIR, process.env.SKILL_FILES_DIR || 'storage/skills'),

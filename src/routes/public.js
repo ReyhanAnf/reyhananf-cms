@@ -1,10 +1,11 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { query } from '../db.js';
-import { normalizeStringArray, sha256Hex } from '../lib/sanitize.js';
+import { normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
 import { classifyDevice, extractReferrerHost } from '../lib/telemetry.js';
 
 const router = express.Router();
@@ -16,6 +17,25 @@ const downloadLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many download requests. Please try again in a minute.' },
 });
+
+const vaultLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many vault requests. Please try again in a minute.' },
+});
+
+function verifyBearerToken(req, expectedToken) {
+  const authHeader = String(req.headers.authorization || '');
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return false;
+  const provided = match[1].trim();
+  if (!provided || !expectedToken) return false;
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expectedToken).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
 
 function absoluteAssetUrl(filename) {
   if (!filename) return null;
@@ -308,6 +328,395 @@ router.get('/skills/:slug/download', downloadLimiter, async (req, res) => {
     console.error('[api/skills/download] Error:', err);
     res.status(500).json({ error: 'Failed to download skill' });
   }
+});
+
+function extractClientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const raw = fwd || String(req.ip || req.socket?.remoteAddress || '');
+  return raw.slice(0, 64);
+}
+
+function recordMcpClient(req, action = 'request') {
+  try {
+    const clientName = String(req.headers['x-mcp-client-name'] || 'spec-mcp').trim().slice(0, 120) || 'spec-mcp';
+    const hostname = String(req.headers['x-mcp-hostname'] || '').trim().slice(0, 120);
+    const workspace = String(req.headers['x-mcp-workspace'] || '').trim().slice(0, 255);
+    const ip = extractClientIp(req);
+    const rawId = String(req.headers['x-mcp-client-id'] || '').trim();
+    const clientId = (rawId || `${clientName}@${hostname || 'unknown'}:${ip || 'local'}`).slice(0, 120);
+    const safeAction = String(action || 'request').trim().slice(0, 120);
+
+    return query(
+      `INSERT INTO mcp_connections (client_id, client_name, hostname, workspace_path, last_action, ip_address, last_seen_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())
+       ON DUPLICATE KEY UPDATE
+         client_name = VALUES(client_name),
+         hostname = VALUES(hostname),
+         workspace_path = VALUES(workspace_path),
+         last_action = VALUES(last_action),
+         ip_address = VALUES(ip_address),
+         last_seen_at = NOW()`,
+      [clientId, clientName, hostname, workspace, safeAction, ip]
+    ).catch(() => {});
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+router.get('/vault', vaultLimiter, async (req, res) => {
+  if (!config.vaultApiToken) {
+    res.status(503).json({ error: 'Vault API is disabled' });
+    return;
+  }
+  if (!verifyBearerToken(req, config.vaultApiToken)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+  recordMcpClient(req, 'vault:list');
+
+  try {
+    const kindFilter = typeof req.query.kind === 'string' ? req.query.kind.trim().toLowerCase() : '';
+    const categoryFilter = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : '';
+    const tagFilter = typeof req.query.tag === 'string' ? req.query.tag.trim().toLowerCase() : '';
+    const qFilter = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+
+    const rows = await query(
+      `SELECT id, kind, title, category, language, content, tags, notes, is_pinned, updated_at
+       FROM vault_items
+       ORDER BY is_pinned DESC, updated_at DESC, id DESC`
+    );
+
+    const items = rows
+      .map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        title: row.title,
+        category: row.category || 'general',
+        language: row.language || 'text',
+        content: row.content || '',
+        tags: normalizeStringArray(row.tags),
+        notes: row.notes || '',
+        is_pinned: Boolean(row.is_pinned),
+        updated_at: row.updated_at,
+      }))
+      .filter((item) => {
+        if (kindFilter && (kindFilter === 'prompt' || kindFilter === 'snippet') && item.kind !== kindFilter) {
+          return false;
+        }
+        if (categoryFilter && String(item.category).toLowerCase() !== categoryFilter) {
+          return false;
+        }
+        if (tagFilter && !item.tags.some((t) => String(t).toLowerCase() === tagFilter)) {
+          return false;
+        }
+        if (qFilter) {
+          const hay = `${item.title} ${item.category} ${item.notes} ${item.tags.join(' ')}`.toLowerCase();
+          if (!hay.includes(qFilter)) return false;
+        }
+        return true;
+      });
+
+    res.json({
+      schema_version: 1,
+      generated_at: new Date().toISOString(),
+      items,
+    });
+  } catch (err) {
+    console.error('[api/vault] Error:', err);
+    res.status(500).json({ error: 'Failed to load vault items' });
+  }
+});
+
+const PUBLIC_SPEC_STAGES = new Set(['discovery', 'spec', 'approved', 'in_progress', 'audit', 'done']);
+const PUBLIC_SPEC_MODES = new Set(['lite', 'full']);
+const PUBLIC_CHANGE_TYPES = new Set(['bug', 'spec_gap', 'change_request']);
+const PUBLIC_CHANGE_STATUSES = new Set(['proposed', 'approved', 'rejected', 'done']);
+
+function parseJsonArraySafe(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function mapPublicSpecRow(row) {
+  return {
+    id: row.id,
+    project_id: row.project_id ? Number(row.project_id) : null,
+    project_slug: row.project_slug || null,
+    project_name: row.project_name || null,
+    project_rules_md: row.project_rules_md || '',
+    project_architecture_md: row.project_architecture_md || '',
+    slug: row.slug,
+    title: row.title,
+    repo_name: row.repo_name || '',
+    stack_preset: row.stack_preset || 'laravel-livewire',
+    mode: row.mode || 'full',
+    stage: row.stage || 'discovery',
+    summary: row.summary || '',
+    prd_md: row.prd_md || '',
+    spec_md: row.spec_md || '',
+    flow_md: row.flow_md || '',
+    tasks_json: parseJsonArraySafe(row.tasks_json),
+    changes_json: parseJsonArraySafe(row.changes_json),
+    tags: normalizeStringArray(row.tags),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+function requireVaultApiToken(req, res) {
+  if (!config.vaultApiToken) {
+    res.status(503).json({ error: 'API sync is disabled' });
+    return false;
+  }
+  if (!verifyBearerToken(req, config.vaultApiToken)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return false;
+  }
+  return true;
+}
+
+router.get('/spec-projects', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'projects:read');
+  try {
+    const slugFilter = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+    const rows = await query(
+      `SELECT id, slug, name, repo_name, stack_preset, description, rules_md, architecture_md, created_at, updated_at
+       FROM spec_projects
+       ORDER BY updated_at DESC, id DESC`
+    );
+    const items = rows.filter((r) => !slugFilter || String(r.slug).toLowerCase() === slugFilter);
+    res.json({
+      schema_version: 1,
+      generated_at: new Date().toISOString(),
+      items,
+    });
+  } catch (err) {
+    console.error('[api/spec-projects] Error:', err);
+    res.status(500).json({ error: 'Failed to load master projects' });
+  }
+});
+
+router.get('/specs', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'specs:read');
+
+  try {
+    const slugFilter = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+    const stageFilter = typeof req.query.stage === 'string' ? req.query.stage.trim().toLowerCase() : '';
+    const projectSlugFilter = typeof req.query.project_slug === 'string' ? req.query.project_slug.trim().toLowerCase() : '';
+
+    const rows = await query(
+      `SELECT w.id, w.project_id, w.slug, w.title, w.repo_name, w.stack_preset, w.mode, w.stage,
+              w.summary, w.prd_md, w.spec_md, w.flow_md, w.tasks_json, w.changes_json, w.tags,
+              w.created_at, w.updated_at,
+              p.slug AS project_slug, p.name AS project_name,
+              p.rules_md AS project_rules_md, p.architecture_md AS project_architecture_md
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       ORDER BY w.updated_at DESC, w.id DESC`
+    );
+
+    const items = rows
+      .map(mapPublicSpecRow)
+      .filter((item) => {
+        if (slugFilter && item.slug.toLowerCase() !== slugFilter) return false;
+        if (stageFilter && item.stage.toLowerCase() !== stageFilter) return false;
+        if (projectSlugFilter && String(item.project_slug || '').toLowerCase() !== projectSlugFilter) return false;
+        return true;
+      });
+
+    res.json({
+      schema_version: 1,
+      generated_at: new Date().toISOString(),
+      items,
+    });
+  } catch (err) {
+    console.error('[api/specs] Error:', err);
+    res.status(500).json({ error: 'Failed to load spec workspaces' });
+  }
+});
+
+router.post('/specs/upsert', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'specs:upsert');
+  try {
+    const b = req.body || {};
+    const slug = slugify(b.slug || b.title || '').slice(0, 120);
+    if (!slug) {
+      res.status(400).json({ error: 'Valid slug or title is required.' });
+      return;
+    }
+
+    let projRow = null;
+    if (typeof b.project_slug === 'string' && b.project_slug.trim()) {
+      const pRows = await query(
+        `SELECT * FROM spec_projects WHERE LOWER(slug) = LOWER(?) LIMIT 1`,
+        [b.project_slug.trim()]
+      );
+      if (!pRows.length) {
+        res.status(404).json({ error: `Master project "${b.project_slug.trim()}" not found.` });
+        return;
+      }
+      projRow = pRows[0];
+    }
+
+    const existingRows = await query(`SELECT * FROM spec_workspaces WHERE slug = ? LIMIT 1`, [slug]);
+    if (existingRows.length) {
+      const cur = existingRows[0];
+      const projectId = projRow ? projRow.id : (b.project_id === null ? null : cur.project_id);
+      const title = b.title !== undefined && String(b.title).trim() ? String(b.title).trim().slice(0, 200) : cur.title;
+      const repoName = b.repo_name !== undefined ? String(b.repo_name).trim().slice(0, 160) : (cur.repo_name || '');
+      const stackPreset = b.stack_preset !== undefined && String(b.stack_preset).trim()
+        ? String(b.stack_preset).trim().slice(0, 80)
+        : (cur.stack_preset || 'laravel-livewire');
+      const mode = b.mode !== undefined && PUBLIC_SPEC_MODES.has(b.mode) ? b.mode : cur.mode;
+      const stage = b.stage !== undefined && PUBLIC_SPEC_STAGES.has(b.stage) ? b.stage : cur.stage;
+      const summary = b.summary !== undefined ? String(b.summary).trim().slice(0, 2000) : (cur.summary || '');
+      const prdMd = b.prd_md !== undefined ? String(b.prd_md) : (cur.prd_md || '');
+      const specMd = b.spec_md !== undefined ? String(b.spec_md) : (cur.spec_md || '');
+      const flowMd = b.flow_md !== undefined ? String(b.flow_md) : (cur.flow_md || '');
+      const tasksJson = b.tasks_json !== undefined
+        ? JSON.stringify(parseJsonArraySafe(b.tasks_json))
+        : JSON.stringify(parseJsonArraySafe(cur.tasks_json));
+      const changesJson = b.changes_json !== undefined
+        ? JSON.stringify(parseJsonArraySafe(b.changes_json))
+        : JSON.stringify(parseJsonArraySafe(cur.changes_json));
+      const tags = b.tags !== undefined
+        ? JSON.stringify(normalizeStringArray(b.tags))
+        : JSON.stringify(normalizeStringArray(cur.tags));
+
+      await query(
+        `UPDATE spec_workspaces
+         SET project_id = ?, title = ?, repo_name = ?, stack_preset = ?, mode = ?, stage = ?, summary = ?,
+             prd_md = ?, spec_md = ?, flow_md = ?, tasks_json = ?, changes_json = ?, tags = ?
+         WHERE id = ?`,
+        [projectId, title, repoName, stackPreset, mode, stage, summary, prdMd, specMd, flowMd, tasksJson, changesJson, tags, cur.id]
+      );
+      const rows = await query(
+        `SELECT w.*, p.slug AS project_slug, p.name AS project_name,
+                p.rules_md AS project_rules_md, p.architecture_md AS project_architecture_md
+         FROM spec_workspaces w
+         LEFT JOIN spec_projects p ON p.id = w.project_id
+         WHERE w.id = ? LIMIT 1`,
+        [cur.id]
+      );
+      res.json({ action: 'updated', item: mapPublicSpecRow(rows[0]) });
+      return;
+    }
+
+    const title = String(b.title || '').trim().slice(0, 200);
+    if (!title) {
+      res.status(400).json({ error: 'title is required when creating a new spec workspace.' });
+      return;
+    }
+    const repoName = String(b.repo_name || (projRow ? projRow.repo_name : '') || '').trim().slice(0, 160);
+    const stackPreset = String(b.stack_preset || (projRow ? projRow.stack_preset : 'laravel-livewire')).trim().slice(0, 80);
+    const mode = PUBLIC_SPEC_MODES.has(b.mode) ? b.mode : 'full';
+    const stage = PUBLIC_SPEC_STAGES.has(b.stage) ? b.stage : 'spec';
+    const summary = String(b.summary || '').trim().slice(0, 2000);
+
+    const result = await query(
+      `INSERT INTO spec_workspaces (project_id, slug, title, repo_name, stack_preset, mode, stage, summary, prd_md, spec_md, flow_md, tasks_json, changes_json, tags)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        projRow ? projRow.id : null,
+        slug,
+        title,
+        repoName,
+        stackPreset,
+        mode,
+        stage,
+        summary,
+        String(b.prd_md || ''),
+        String(b.spec_md || ''),
+        String(b.flow_md || ''),
+        JSON.stringify(parseJsonArraySafe(b.tasks_json)),
+        JSON.stringify(parseJsonArraySafe(b.changes_json)),
+        JSON.stringify(normalizeStringArray(b.tags)),
+      ]
+    );
+    const rows = await query(
+      `SELECT w.*, p.slug AS project_slug, p.name AS project_name,
+              p.rules_md AS project_rules_md, p.architecture_md AS project_architecture_md
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [result.insertId]
+    );
+    res.status(201).json({ action: 'created', item: mapPublicSpecRow(rows[0]) });
+  } catch (err) {
+    console.error('[api/specs/upsert] Error:', err);
+    res.status(500).json({ error: 'Failed to upsert spec workspace.' });
+  }
+});
+
+router.post('/specs/:slug/changes', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'specs:log_change');
+  try {
+    const slug = String(req.params.slug || '').trim();
+    const existingRows = await query(`SELECT * FROM spec_workspaces WHERE slug = ? LIMIT 1`, [slug]);
+    if (!existingRows.length) {
+      res.status(404).json({ error: `Spec workspace "${slug}" not found.` });
+      return;
+    }
+    const cur = existingRows[0];
+    const b = req.body || {};
+    const title = String(b.title || '').trim().slice(0, 200);
+    if (!title) {
+      res.status(400).json({ error: 'Change title is required.' });
+      return;
+    }
+    const changes = parseJsonArraySafe(cur.changes_json);
+    let maxNum = 0;
+    for (const c of changes) {
+      const m = String(c?.id || '').match(/CR-(\d+)/i);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    }
+    const entry = {
+      id: `CR-${String(maxNum + 1).padStart(3, '0')}`,
+      date: new Date().toISOString().slice(0, 10),
+      type: PUBLIC_CHANGE_TYPES.has(b.type) ? b.type : 'change_request',
+      title,
+      trigger: String(b.trigger || '-').trim().slice(0, 1000),
+      doc_impact: String(b.doc_impact || '-').trim().slice(0, 500),
+      code_impact: String(b.code_impact || '-').trim().slice(0, 500),
+      status: PUBLIC_CHANGE_STATUSES.has(b.status) ? b.status : 'proposed',
+    };
+    const nextChanges = [entry, ...changes];
+    await query(`UPDATE spec_workspaces SET changes_json = ? WHERE id = ?`, [JSON.stringify(nextChanges), cur.id]);
+    const rows = await query(
+      `SELECT w.*, p.slug AS project_slug, p.name AS project_name,
+              p.rules_md AS project_rules_md, p.architecture_md AS project_architecture_md
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [cur.id]
+    );
+    res.status(201).json({ entry, item: mapPublicSpecRow(rows[0]) });
+  } catch (err) {
+    console.error('[api/specs/changes] Error:', err);
+    res.status(500).json({ error: 'Failed to log spec change.' });
+  }
+});
+
+router.post('/mcp/ping', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  const action = String(req.body?.action || 'heartbeat').trim().slice(0, 120);
+  await recordMcpClient(req, action);
+  res.json({ ok: true, server_time: new Date().toISOString() });
 });
 
 export default router;

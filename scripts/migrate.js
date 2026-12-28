@@ -65,6 +65,21 @@ async function main() {
       console.log('[migrate] Added site_profile.achievements JSON column.');
     }
 
+    const [swProjColRows] = await conn.query(
+      `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+       WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'spec_workspaces' AND COLUMN_NAME = 'project_id'`,
+      [dbConfig.database]
+    );
+    if (!swProjColRows[0]?.cnt) {
+      await conn.query(
+        `ALTER TABLE spec_workspaces
+           ADD COLUMN project_id BIGINT UNSIGNED NULL AFTER id,
+           ADD INDEX idx_spec_workspaces_project (project_id),
+           ADD CONSTRAINT fk_sw_project FOREIGN KEY (project_id) REFERENCES spec_projects(id) ON DELETE SET NULL`
+      );
+      console.log('[migrate] Added spec_workspaces.project_id FK column.');
+    }
+
     console.log(`[migrate] MySQL database '${dbConfig.database}' and schema applied successfully.`);
   } finally {
     await conn.end();

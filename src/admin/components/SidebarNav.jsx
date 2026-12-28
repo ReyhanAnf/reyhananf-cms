@@ -24,6 +24,7 @@ const NAV_GROUPS = [
       { label: 'Articles', href: '/admin/resources/articles', match: (p) => p.startsWith('/admin/resources/articles'), icon: Icons.fileText },
       { label: 'Design Refs', href: '/admin/resources/design_refs', match: (p) => p.startsWith('/admin/resources/design_refs'), icon: Icons.bookmark },
       { label: 'Idea Vault', href: '/admin/pages/ideas', match: (p) => p.startsWith('/admin/pages/ideas'), icon: Icons.star },
+      { label: 'Spec Studio', href: '/admin/pages/specs', match: (p) => p.startsWith('/admin/pages/specs'), customIcon: 'layers' },
       { label: 'Prompt Vault', href: '/admin/pages/vault', match: (p) => p.startsWith('/admin/pages/vault'), icon: Icons.code },
       { label: 'Link Shortener', href: '/admin/pages/shortLinks', match: (p) => p.startsWith('/admin/pages/shortLinks'), icon: Icons.arrowUpRight },
     ],
@@ -66,6 +67,14 @@ const UserIcon = () => (
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
     <circle cx="12" cy="7" r="4" />
+  </svg>
+);
+
+const LayersIcon = () => (
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <polygon points="12 2 2 7 12 12 22 7 12 2" />
+    <polyline points="2 12 12 17 22 12" />
+    <polyline points="2 17 12 22 22 17" />
   </svg>
 );
 
@@ -136,6 +145,8 @@ const SidebarNav = (props) => {
                         <ChartIcon />
                       ) : item.customIcon === 'user' ? (
                         <UserIcon />
+                      ) : item.customIcon === 'layers' ? (
+                        <LayersIcon />
                       ) : (
                         item.icon
                       )}

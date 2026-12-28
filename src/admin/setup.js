@@ -92,6 +92,10 @@ export const Components = {
     'IdeasPage',
     path.join(ROOT_DIR, 'src/admin/components/IdeasPage')
   ),
+  SpecStudioPage: componentLoader.add(
+    'SpecStudioPage',
+    path.join(ROOT_DIR, 'src/admin/components/SpecStudioPage')
+  ),
   SidebarNav: componentLoader.override(
     'Sidebar',
     path.join(ROOT_DIR, 'src/admin/components/SidebarNav')
@@ -209,7 +213,7 @@ export async function createAdminRouter() {
     rootPath: '/admin',
     componentLoader,
     assets: {
-      styles: ['/brand/admin-theme.css?v=13'],
+      styles: ['/brand/admin-theme.css?v=19'],
     },
     branding: {
       companyName: 'reyhananf.web.id',
@@ -259,6 +263,11 @@ export async function createAdminRouter() {
         label: 'Idea Vault',
         icon: 'Lightbulb',
         component: Components.IdeasPage,
+      },
+      specs: {
+        label: 'Spec Studio',
+        icon: 'Layers',
+        component: Components.SpecStudioPage,
       },
       profile: {
         label: 'Profile Settings',

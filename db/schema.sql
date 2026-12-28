@@ -192,3 +192,53 @@ CREATE TABLE IF NOT EXISTS ideas (
   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   INDEX idx_ideas_stage_priority (stage, priority, updated_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS spec_projects (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  slug VARCHAR(120) NOT NULL UNIQUE,
+  name VARCHAR(180) NOT NULL,
+  repo_name VARCHAR(160) NOT NULL DEFAULT '',
+  stack_preset VARCHAR(80) NOT NULL DEFAULT 'laravel-livewire',
+  description TEXT NOT NULL,
+  rules_md LONGTEXT NOT NULL,
+  architecture_md LONGTEXT NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_spec_projects_updated (updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS spec_workspaces (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  project_id BIGINT UNSIGNED NULL,
+  slug VARCHAR(120) NOT NULL UNIQUE,
+  title VARCHAR(200) NOT NULL,
+  repo_name VARCHAR(160) NOT NULL DEFAULT '',
+  stack_preset VARCHAR(80) NOT NULL DEFAULT 'laravel-livewire',
+  mode ENUM('lite', 'full') NOT NULL DEFAULT 'full',
+  stage ENUM('discovery', 'spec', 'approved', 'in_progress', 'audit', 'done') NOT NULL DEFAULT 'discovery',
+  summary TEXT NOT NULL,
+  prd_md LONGTEXT NOT NULL,
+  spec_md LONGTEXT NOT NULL,
+  flow_md LONGTEXT NOT NULL,
+  tasks_json JSON NOT NULL,
+  changes_json JSON NOT NULL,
+  tags JSON NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_spec_workspaces_stage_updated (stage, updated_at),
+  INDEX idx_spec_workspaces_project (project_id),
+  CONSTRAINT fk_sw_project FOREIGN KEY (project_id) REFERENCES spec_projects(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS mcp_connections (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  client_id VARCHAR(120) NOT NULL UNIQUE,
+  client_name VARCHAR(120) NOT NULL DEFAULT 'spec-mcp',
+  hostname VARCHAR(120) NOT NULL DEFAULT '',
+  workspace_path VARCHAR(255) NOT NULL DEFAULT '',
+  last_action VARCHAR(120) NOT NULL DEFAULT 'connected',
+  ip_address VARCHAR(64) NOT NULL DEFAULT '',
+  last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_mcp_conn_last_seen (last_seen_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

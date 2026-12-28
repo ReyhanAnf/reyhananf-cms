@@ -425,12 +425,17 @@ function RichArticleEditor({ value, onChange }) {
   const textareaRef = useRef(null);
   const editorRef = useRef(null);
   const [ready, setReady] = useState(false);
+  const [error, setError] = useState('');
   const latestValue = useRef(value || '');
+  const lastEmitted = useRef(value || '');
 
   useEffect(() => {
     latestValue.current = value || '';
-    if (editorRef.current && editorRef.current.getContent() !== (value || '')) {
-      editorRef.current.setContent(value || '');
+    if (value === lastEmitted.current) return;
+    lastEmitted.current = value || '';
+    const ed = editorRef.current;
+    if (ed && ed.initialized && ed.getContent() !== (value || '')) {
+      ed.setContent(value || '');
     }
   }, [value]);
 
@@ -463,15 +468,18 @@ function RichArticleEditor({ value, onChange }) {
           base_url: '/vendor/tinymce',
           suffix: '.min',
           license_key: 'gpl',
-          height: 440,
+          height: 460,
+          min_height: 460,
+          resize: true,
           menubar: false,
           branding: false,
           promotion: false,
-          plugins: 'lists link image table code codesample blockquote wordcount autolink',
+          toolbar_mode: 'wrap',
+          plugins: 'lists link image table code codesample wordcount autolink',
           toolbar:
             'undo redo | blocks | bold italic underline strikethrough | bullist numlist blockquote | link image table codesample code | removeformat',
           content_style:
-            'body { font-family: "Plus Jakarta Sans", system-ui, sans-serif; font-size: 15px; line-height: 1.75; color: #10151e; padding: 14px; } img { max-width: 100%; height: auto; border-radius: 10px; } pre { background: #10151e; color: #f5f7fa; padding: 14px; border-radius: 10px; overflow: auto; }',
+            'body { font-family: "Plus Jakarta Sans", system-ui, sans-serif; font-size: 15px; line-height: 1.75; color: #10151e; padding: 16px; margin: 0; } img { max-width: 100%; height: auto; border-radius: 10px; } blockquote { border-left: 3px solid #155eef; background: #f0f6ff; margin: 16px 0; padding: 12px 16px; border-radius: 0 12px 12px 0; } pre { background: #10151e; color: #f5f7fa; padding: 14px; border-radius: 10px; overflow: auto; } table { border-collapse: collapse; width: 100%; } table th, table td { border: 1px solid #dde2ea; padding: 8px 10px; }',
           images_upload_handler: async (blobInfo) => {
             const fd = new FormData();
             fd.append('file', blobInfo.blob(), blobInfo.filename());
@@ -487,21 +495,36 @@ function RichArticleEditor({ value, onChange }) {
           setup: (editor) => {
             editorRef.current = editor;
             editor.on('init', () => {
+              if (!mounted) return;
               setReady(true);
-              if (latestValue.current) editor.setContent(latestValue.current);
+              setError('');
+              if (latestValue.current && editor.getContent() !== latestValue.current) {
+                editor.setContent(latestValue.current);
+              }
             });
-            editor.on('change keyup undo redo', () => {
-              onChange(editor.getContent());
-            });
+            const emit = () => {
+              const html = editor.getContent();
+              lastEmitted.current = html;
+              latestValue.current = html;
+              onChange(html);
+            };
+            editor.on('change keyup undo redo blur', emit);
           },
         });
       })
-      .catch((err) => console.error('[TinyMCE] init failed:', err));
+      .catch((err) => {
+        console.error('[TinyMCE] init failed:', err);
+        if (mounted) setError('TinyMCE failed to load. You can still edit raw HTML below.');
+      });
 
     return () => {
       mounted = false;
       if (editorRef.current) {
-        editorRef.current.remove();
+        try {
+          editorRef.current.remove();
+        } catch {
+          // ignore teardown errors during fast route switch
+        }
         editorRef.current = null;
       }
     };
@@ -511,12 +534,16 @@ function RichArticleEditor({ value, onChange }) {
   return (
     <div className="rey-field">
       <label className="rey-label">Article Content (TinyMCE Self-Hosted)</label>
+      {error && <p className="rey-hint" style={{ color: '#b91c1c' }}>{error}</p>}
       <textarea
         ref={textareaRef}
         defaultValue={value || ''}
         className="rey-textarea"
         style={{ display: ready ? 'none' : 'block', minHeight: '360px' }}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          lastEmitted.current = e.target.value;
+          onChange(e.target.value);
+        }}
       />
     </div>
   );
