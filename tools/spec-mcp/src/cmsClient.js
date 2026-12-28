@@ -294,6 +294,30 @@ export async function pushSpecChange(slug, payload, overrides = {}) {
   return data;
 }
 
+export async function updateSpecChange(slug, changeId, payload, overrides = {}) {
+  const cfg = { ...defaultConfig, ...overrides };
+  if (!cfg.vaultApiToken) {
+    throw new Error('SPEC_VAULT_API_TOKEN is not set. Configure token to update changes in CMS.');
+  }
+  const url = `${cfg.cmsBaseUrl}/api/v1/specs/${encodeURIComponent(String(slug).trim())}/changes/${encodeURIComponent(String(changeId).trim())}`;
+  const res = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${cfg.vaultApiToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...mcpHeaders(cfg),
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(cfg.requestTimeoutMs || 8000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `CMS returned HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function sendMcpPing(action = 'heartbeat', overrides = {}) {
   const cfg = { ...defaultConfig, ...overrides };
   if (!cfg.vaultApiToken) return false;

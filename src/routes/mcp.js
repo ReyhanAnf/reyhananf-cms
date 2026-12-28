@@ -2,7 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { config } from '../config.js';
 import { query } from '../db.js';
-import { normalizeStringArray, slugify } from '../lib/sanitize.js';
+import { isSafeHttpUrl, normalizeStringArray, slugify } from '../lib/sanitize.js';
 
 const SPEC_STAGES = new Set(['discovery', 'spec', 'approved', 'in_progress', 'audit', 'done']);
 const SPEC_MODES = new Set(['lite', 'full']);
@@ -178,6 +178,7 @@ const MCP_TOOLS = [
               id: { type: 'string' },
               title: { type: 'string' },
               files: { type: 'string' },
+              details: { type: 'string', description: 'Optional detailed notes, steps, or acceptance criteria for the task' },
               done: { type: 'boolean' },
             },
             required: ['id', 'title'],
@@ -200,9 +201,31 @@ const MCP_TOOLS = [
         trigger: { type: 'string' },
         doc_impact: { type: 'string' },
         code_impact: { type: 'string' },
+        issue_key: { type: 'string', description: 'Optional external ticket key, e.g. TM-123 or #42' },
+        issue_url: { type: 'string', description: 'Optional Jira/GitHub issue URL' },
         status: { type: 'string', enum: ['proposed', 'approved', 'rejected', 'done'] },
       },
       required: ['slug', 'type', 'title', 'trigger'],
+    },
+  },
+  {
+    name: 'cms_spec_update_change',
+    description: 'Update status or details of an existing bug/CR entry (e.g. mark CR-001 as done after fixing).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Feature workspace slug' },
+        change_id: { type: 'string', description: 'Change ID, e.g. CR-001' },
+        type: { type: 'string', enum: ['bug', 'spec_gap', 'change_request'] },
+        title: { type: 'string' },
+        trigger: { type: 'string' },
+        doc_impact: { type: 'string' },
+        code_impact: { type: 'string' },
+        issue_key: { type: 'string' },
+        issue_url: { type: 'string' },
+        status: { type: 'string', enum: ['proposed', 'approved', 'rejected', 'done'] },
+      },
+      required: ['slug', 'change_id'],
     },
   },
   {
@@ -458,6 +481,8 @@ async function executeTool(name, args = {}) {
         if (Number.isFinite(n) && n > maxNum) maxNum = n;
       }
     }
+    const rawIssueUrl = String(args.issue_url || '').trim().slice(0, 500);
+    const issueUrl = rawIssueUrl && isSafeHttpUrl(rawIssueUrl) ? rawIssueUrl : '';
     const entry = {
       id: `CR-${String(maxNum + 1).padStart(3, '0')}`,
       date: new Date().toISOString().slice(0, 10),
@@ -466,11 +491,45 @@ async function executeTool(name, args = {}) {
       trigger: String(args.trigger || '-').trim().slice(0, 1000),
       doc_impact: String(args.doc_impact || '-').trim().slice(0, 500),
       code_impact: String(args.code_impact || '-').trim().slice(0, 500),
+      issue_key: String(args.issue_key || '').trim().slice(0, 60),
+      issue_url: issueUrl,
       status: CHANGE_STATUSES.has(args.status) ? args.status : 'proposed',
     };
     const nextChanges = [entry, ...changes];
     await query(`UPDATE spec_workspaces SET changes_json = ? WHERE id = ?`, [JSON.stringify(nextChanges), cur.id]);
     return toolJson({ entry, slug });
+  }
+
+  if (name === 'cms_spec_update_change') {
+    const slug = String(args.slug || '').trim();
+    const changeId = String(args.change_id || '').trim().toUpperCase();
+    if (!slug || !changeId) return toolJson({ error: 'slug and change_id are required.' }, true);
+    const existingRows = await query(`SELECT * FROM spec_workspaces WHERE slug = ? LIMIT 1`, [slug]);
+    if (!existingRows.length) return toolJson({ error: `Spec workspace "${slug}" not found.` }, true);
+    const cur = existingRows[0];
+    const changes = parseJsonArraySafe(cur.changes_json);
+    const idx = changes.findIndex((c) => String(c?.id || '').toUpperCase() === changeId);
+    if (idx < 0) return toolJson({ error: `Change "${changeId}" not found in "${slug}".` }, true);
+    const prev = changes[idx];
+    let issueUrl = prev.issue_url || '';
+    if (args.issue_url !== undefined) {
+      const rawUrl = String(args.issue_url || '').trim().slice(0, 500);
+      issueUrl = rawUrl && isSafeHttpUrl(rawUrl) ? rawUrl : '';
+    }
+    const updated = {
+      ...prev,
+      type: args.type !== undefined && CHANGE_TYPES.has(args.type) ? args.type : prev.type,
+      title: args.title !== undefined && String(args.title).trim() ? String(args.title).trim().slice(0, 200) : prev.title,
+      trigger: args.trigger !== undefined ? String(args.trigger || '-').trim().slice(0, 1000) : prev.trigger,
+      doc_impact: args.doc_impact !== undefined ? String(args.doc_impact || '-').trim().slice(0, 500) : prev.doc_impact,
+      code_impact: args.code_impact !== undefined ? String(args.code_impact || '-').trim().slice(0, 500) : prev.code_impact,
+      issue_key: args.issue_key !== undefined ? String(args.issue_key || '').trim().slice(0, 60) : (prev.issue_key || ''),
+      issue_url: issueUrl,
+      status: args.status !== undefined && CHANGE_STATUSES.has(args.status) ? args.status : prev.status,
+    };
+    const nextChanges = changes.map((c, i) => (i === idx ? updated : c));
+    await query(`UPDATE spec_workspaces SET changes_json = ? WHERE id = ?`, [JSON.stringify(nextChanges), cur.id]);
+    return toolJson({ entry: updated, slug });
   }
 
   if (name === 'vault_list') {

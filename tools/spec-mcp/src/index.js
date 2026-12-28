@@ -14,6 +14,7 @@ import {
   fetchVaultItems,
   pushSpecChange,
   sendMcpPing,
+  updateSpecChange,
   upsertSpecProject,
   upsertSpecWorkspace,
 } from './cmsClient.js';
@@ -337,6 +338,7 @@ server.tool(
       id: z.string(),
       title: z.string(),
       files: z.string().optional().default(''),
+      details: z.string().optional().default(''),
       done: z.boolean().optional().default(false),
     })).optional(),
     tags: z.array(z.string()).optional(),
@@ -357,10 +359,33 @@ server.tool(
     trigger: z.string().min(3),
     doc_impact: z.string().optional().default('-'),
     code_impact: z.string().optional().default('-'),
+    issue_key: z.string().optional().default(''),
+    issue_url: z.string().optional().default(''),
     status: z.enum(['proposed', 'approved', 'rejected', 'done']).optional().default('proposed'),
   },
   async ({ slug, ...payload }) => {
     const result = await pushSpecChange(slug, payload);
+    return jsonResult(result);
+  }
+);
+
+server.tool(
+  'cms_spec_update_change',
+  'Update status or details of an existing bug/CR entry (e.g. mark CR-001 as done after fixing).',
+  {
+    slug: z.string().min(1),
+    change_id: z.string().min(1),
+    type: z.enum(['bug', 'spec_gap', 'change_request']).optional(),
+    title: z.string().optional(),
+    trigger: z.string().optional(),
+    doc_impact: z.string().optional(),
+    code_impact: z.string().optional(),
+    issue_key: z.string().optional(),
+    issue_url: z.string().optional(),
+    status: z.enum(['proposed', 'approved', 'rejected', 'done']).optional(),
+  },
+  async ({ slug, change_id, ...payload }) => {
+    const result = await updateSpecChange(slug, change_id, payload);
     return jsonResult(result);
   }
 );

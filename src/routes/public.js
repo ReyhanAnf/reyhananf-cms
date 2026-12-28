@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { query } from '../db.js';
-import { normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
+import { isSafeHttpUrl, normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
 import { classifyDevice, extractReferrerHost } from '../lib/telemetry.js';
 import { createMcpRouter } from './mcp.js';
 
@@ -767,6 +767,8 @@ router.post('/specs/:slug/changes', vaultLimiter, async (req, res) => {
         if (Number.isFinite(n) && n > maxNum) maxNum = n;
       }
     }
+    const rawIssueUrl = String(b.issue_url || '').trim().slice(0, 500);
+    const issueUrl = rawIssueUrl && isSafeHttpUrl(rawIssueUrl) ? rawIssueUrl : '';
     const entry = {
       id: `CR-${String(maxNum + 1).padStart(3, '0')}`,
       date: new Date().toISOString().slice(0, 10),
@@ -775,6 +777,8 @@ router.post('/specs/:slug/changes', vaultLimiter, async (req, res) => {
       trigger: String(b.trigger || '-').trim().slice(0, 1000),
       doc_impact: String(b.doc_impact || '-').trim().slice(0, 500),
       code_impact: String(b.code_impact || '-').trim().slice(0, 500),
+      issue_key: String(b.issue_key || '').trim().slice(0, 60),
+      issue_url: issueUrl,
       status: PUBLIC_CHANGE_STATUSES.has(b.status) ? b.status : 'proposed',
     };
     const nextChanges = [entry, ...changes];
@@ -791,6 +795,59 @@ router.post('/specs/:slug/changes', vaultLimiter, async (req, res) => {
   } catch (err) {
     console.error('[api/specs/changes] Error:', err);
     res.status(500).json({ error: 'Failed to log spec change.' });
+  }
+});
+
+router.patch('/specs/:slug/changes/:changeId', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'specs:update_change');
+  try {
+    const slug = String(req.params.slug || '').trim();
+    const changeId = String(req.params.changeId || '').trim().toUpperCase();
+    const existingRows = await query(`SELECT * FROM spec_workspaces WHERE slug = ? LIMIT 1`, [slug]);
+    if (!existingRows.length) {
+      res.status(404).json({ error: `Spec workspace "${slug}" not found.` });
+      return;
+    }
+    const cur = existingRows[0];
+    const changes = parseJsonArraySafe(cur.changes_json);
+    const idx = changes.findIndex((c) => String(c?.id || '').toUpperCase() === changeId);
+    if (idx < 0) {
+      res.status(404).json({ error: `Change "${changeId}" not found in "${slug}".` });
+      return;
+    }
+    const prev = changes[idx];
+    const b = req.body || {};
+    let issueUrl = prev.issue_url || '';
+    if (b.issue_url !== undefined) {
+      const rawUrl = String(b.issue_url || '').trim().slice(0, 500);
+      issueUrl = rawUrl && isSafeHttpUrl(rawUrl) ? rawUrl : '';
+    }
+    const updated = {
+      ...prev,
+      type: b.type !== undefined && PUBLIC_CHANGE_TYPES.has(b.type) ? b.type : prev.type,
+      title: b.title !== undefined && String(b.title).trim() ? String(b.title).trim().slice(0, 200) : prev.title,
+      trigger: b.trigger !== undefined ? String(b.trigger || '-').trim().slice(0, 1000) : prev.trigger,
+      doc_impact: b.doc_impact !== undefined ? String(b.doc_impact || '-').trim().slice(0, 500) : prev.doc_impact,
+      code_impact: b.code_impact !== undefined ? String(b.code_impact || '-').trim().slice(0, 500) : prev.code_impact,
+      issue_key: b.issue_key !== undefined ? String(b.issue_key || '').trim().slice(0, 60) : (prev.issue_key || ''),
+      issue_url: issueUrl,
+      status: b.status !== undefined && PUBLIC_CHANGE_STATUSES.has(b.status) ? b.status : prev.status,
+    };
+    const nextChanges = changes.map((c, i) => (i === idx ? updated : c));
+    await query(`UPDATE spec_workspaces SET changes_json = ? WHERE id = ?`, [JSON.stringify(nextChanges), cur.id]);
+    const rows = await query(
+      `SELECT w.*, p.slug AS project_slug, p.name AS project_name,
+              p.rules_md AS project_rules_md, p.architecture_md AS project_architecture_md
+       FROM spec_workspaces w
+       LEFT JOIN spec_projects p ON p.id = w.project_id
+       WHERE w.id = ? LIMIT 1`,
+      [cur.id]
+    );
+    res.json({ entry: updated, item: mapPublicSpecRow(rows[0]) });
+  } catch (err) {
+    console.error('[api/specs/changes PATCH] Error:', err);
+    res.status(500).json({ error: 'Failed to update spec change.' });
   }
 });
 

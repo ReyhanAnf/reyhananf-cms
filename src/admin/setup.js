@@ -213,7 +213,7 @@ export async function createAdminRouter() {
     rootPath: '/admin',
     componentLoader,
     assets: {
-      styles: ['/brand/admin-theme.css?v=19'],
+      styles: ['/brand/admin-theme.css?v=22'],
     },
     branding: {
       companyName: 'reyhananf.web.id',

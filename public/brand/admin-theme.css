@@ -3546,6 +3546,35 @@ select.rey-input option {
   margin-bottom: 14px;
 }
 
+.rey-spec-change-form-v2 {
+  display: grid;
+  grid-template-columns: 140px 1.2fr 1.2fr 1fr;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.rey-spec-issue-link {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #f0f5ff;
+  border: 1px solid #c6dcfe;
+  color: #155eef;
+  text-decoration: none;
+}
+
+.rey-spec-issue-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 980px) {
+  .rey-spec-change-form-v2 {
+    grid-template-columns: 1fr;
+  }
+}
+
 .rey-spec-list {
   display: flex;
   flex-direction: column;
@@ -3604,6 +3633,313 @@ select.rey-input option {
   font-family: "JetBrains Mono", ui-monospace, monospace;
   font-size: 11.5px;
   color: var(--cms-muted);
+}
+
+.rey-spec-task-clickable {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  transition: background-color 140ms ease;
+}
+
+.rey-spec-task-clickable:hover {
+  background-color: #f0f5ff;
+}
+
+.rey-spec-task-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rey-spec-detail-dot {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #e2eeff;
+  color: #155eef;
+}
+
+.rey-spec-task-preview {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--cms-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Spec Studio Markdown Preview & Full Page Mode */
+.rey-md-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rey-md-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  background: var(--cms-bg);
+  padding: 18px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.rey-md-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rey-md-toolbar-left,
+.rey-md-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rey-md-fs-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--cms-ink);
+  margin-right: 6px;
+}
+
+.rey-md-stage {
+  display: grid;
+  gap: 12px;
+  min-height: 0;
+}
+
+.rey-md-fullscreen .rey-md-stage {
+  flex: 1 1 auto;
+}
+
+.rey-md-stage.is-preview,
+.rey-md-stage.is-raw {
+  grid-template-columns: 1fr;
+}
+
+.rey-md-stage.is-split {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.rey-md-fullscreen .rey-md-editor,
+.rey-md-fullscreen .rey-md-preview-card {
+  height: 100%;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.rey-md-preview-card {
+  border: 1px solid var(--cms-border);
+  border-radius: 14px;
+  background: var(--cms-surface);
+  padding: 20px 24px;
+  min-height: 360px;
+  max-height: 68vh;
+  overflow-y: auto;
+}
+
+.rey-md-body {
+  color: var(--cms-ink);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.rey-md-h1 {
+  margin: 0 0 12px;
+  font-size: 22px;
+  font-weight: 700;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--cms-border);
+}
+
+.rey-md-h2 {
+  margin: 22px 0 8px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.rey-md-h3 {
+  margin: 16px 0 6px;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.rey-md-h4 {
+  margin: 12px 0 4px;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--cms-muted);
+}
+
+.rey-md-p {
+  margin: 0 0 10px;
+}
+
+.rey-md-ul,
+.rey-md-ol {
+  margin: 0 0 12px;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.rey-md-check {
+  list-style: none;
+  margin-left: -20px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.rey-md-check-box {
+  width: 16px;
+  height: 16px;
+  margin-top: 3px;
+  border-radius: 4px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  flex: 0 0 auto;
+}
+
+.rey-md-check.is-done .rey-md-check-box {
+  background: var(--cms-primary);
+  border-color: var(--cms-primary);
+}
+
+.rey-md-check.is-done > span:last-child {
+  color: var(--cms-muted);
+  text-decoration: line-through;
+}
+
+.rey-md-code {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  background: #edf1f6;
+  color: #0b3c9e;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.rey-md-link {
+  color: var(--cms-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rey-md-pre-wrap {
+  margin: 12px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid #d5dce6;
+  background: #10151e;
+}
+
+.rey-md-pre-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: #192130;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: #aeb8c9;
+}
+
+.rey-md-pre-head button {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fdfeff;
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.rey-md-pre {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e6ecf5;
+  overflow-x: auto;
+}
+
+.rey-md-quote {
+  margin: 10px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--cms-primary);
+  background: #f4f8ff;
+  border-radius: 0 8px 8px 0;
+  color: var(--cms-muted);
+}
+
+.rey-md-quote p {
+  margin: 0;
+}
+
+.rey-md-hr {
+  border: 0;
+  border-top: 1px solid var(--cms-border);
+  margin: 18px 0;
+}
+
+.rey-md-table-wrap {
+  margin: 12px 0;
+  overflow-x: auto;
+  border: 1px solid var(--cms-border);
+  border-radius: 10px;
+}
+
+.rey-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.rey-md-table th,
+.rey-md-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--cms-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.rey-md-table th {
+  background: #f5f7fa;
+  font-weight: 700;
+  color: var(--cms-ink);
+}
+
+.rey-md-table tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 900px) {
+  .rey-md-stage.is-split {
+    grid-template-columns: 1fr;
+  }
 }
 
 .rey-spec-task-actions {

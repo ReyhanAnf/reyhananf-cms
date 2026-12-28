@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import SpecMarkdownView, { MarkdownPreview } from './SpecMarkdownView';
 import {
   ConfirmModal,
   Icons,
@@ -200,12 +201,15 @@ Buatkan diagram Mermaid (flowchart atau sequence diagram) yang mencakup happy pa
 
   if (kind === 'execute_task' && extra.task) {
     const t = extra.task;
+    const detailsBlock = t.details && String(t.details).trim()
+      ? `\n--- Detail Task ---\n${String(t.details).trim()}\n`
+      : '';
     return `# Mode: Execute Single Task
 ${header}
 ${rulesBlock}
 Target Task: ${t.id} - ${t.title}
 File Target: ${t.files || '(sesuai SPEC.md)'}
-
+${detailsBlock}
 --- Ringkasan SPEC.md ---
 ${(ws.spec_md || '').slice(0, 3500)}
 
@@ -1363,6 +1367,136 @@ ${projectContextBlock}
   );
 };
 
+const TaskDetailDrawer = ({ open, task, saving, onSave, onCopyPrompt, onClose }) => {
+  const [form, setForm] = useState({ id: '', title: '', files: '', details: '', done: false });
+  const [detailMode, setDetailMode] = useState('preview');
+
+  useEffect(() => {
+    if (!open || !task) return;
+    const text = task.details || task.description || '';
+    setForm({
+      id: task.id || '',
+      title: task.title || '',
+      files: task.files || '',
+      details: text,
+      done: Boolean(task.done),
+    });
+    setDetailMode(text.trim() ? 'preview' : 'edit');
+  }, [open, task]);
+
+  const formId = 'rey-task-detail-form';
+
+  return (
+    <SlideDrawer
+      open={open}
+      disabled={saving}
+      title={task ? `Task ${task.id}` : 'Task Detail'}
+      subtitle="Lihat atau edit rincian teknis, file target, dan catatan implementasi task ini."
+      onClose={onClose}
+      footer={
+        <>
+          <button
+            type="button"
+            className="rey-pill-btn rey-pill-secondary"
+            onClick={() => onCopyPrompt?.({ ...task, ...form })}
+            disabled={saving || !task}
+          >
+            {Icons.copy}
+            <span>Prompt Task</span>
+          </button>
+          <button type="button" className="rey-pill-btn rey-pill-secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button type="submit" form={formId} className="rey-pill-btn rey-pill-primary" disabled={saving}>
+            {saving ? 'Saving...' : 'Apply & Save'}
+          </button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        className="rey-drawer-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave?.(form);
+        }}
+      >
+        <div className="rey-field">
+          <label className="rey-label">Judul Task *</label>
+          <input
+            type="text"
+            required
+            className="rey-input"
+            value={form.title}
+            onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+          />
+        </div>
+
+        <div className="rey-field">
+          <label className="rey-label">Status</label>
+          <label className="rey-check-row">
+            <input
+              type="checkbox"
+              checked={Boolean(form.done)}
+              onChange={(e) => setForm((p) => ({ ...p, done: e.target.checked }))}
+            />
+            <span>{form.done ? 'Selesai (Done)' : 'Belum selesai'}</span>
+          </label>
+        </div>
+
+        <div className="rey-field">
+          <label className="rey-label">File Target</label>
+          <textarea
+            rows={3}
+            spellCheck={false}
+            className="rey-textarea rey-mono-input"
+            style={{ minHeight: '84px' }}
+            value={form.files}
+            onChange={(e) => setForm((p) => ({ ...p, files: e.target.value }))}
+            placeholder="Pisahkan dengan koma atau baris baru..."
+          />
+        </div>
+
+        <div className="rey-field">
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+            <label className="rey-label" style={{ margin: 0 }}>Detail / Catatan Implementasi</label>
+            <div className="rey-sub-switch">
+              <button
+                type="button"
+                className={`rey-sub-switch-btn ${detailMode === 'preview' ? 'is-active' : ''}`}
+                onClick={() => setDetailMode('preview')}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                className={`rey-sub-switch-btn ${detailMode === 'edit' ? 'is-active' : ''}`}
+                onClick={() => setDetailMode('edit')}
+              >
+                Raw
+              </button>
+            </div>
+          </div>
+          {detailMode === 'preview' ? (
+            <div className="rey-md-preview-card" style={{ minHeight: '220px' }}>
+              <MarkdownPreview content={form.details} emptyText="Belum ada detail. Klik Raw untuk menulis catatan." />
+            </div>
+          ) : (
+            <textarea
+              rows={10}
+              spellCheck={false}
+              className="rey-mono-textarea"
+              value={form.details}
+              onChange={(e) => setForm((p) => ({ ...p, details: e.target.value }))}
+              placeholder="Tulis langkah teknis, edge cases, atau acceptance criteria khusus task ini..."
+            />
+          )}
+        </div>
+      </form>
+    </SlideDrawer>
+  );
+};
+
 const SpecStudioPage = () => {
   const { toasts, push, dismiss } = useToast();
   const [projects, setProjects] = useState([]);
@@ -1396,6 +1530,7 @@ const SpecStudioPage = () => {
 
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [newTaskFiles, setNewTaskFiles] = useState('');
+  const [selectedTask, setSelectedTask] = useState(null);
 
   const [newChange, setNewChange] = useState({
     type: 'bug',
@@ -1403,6 +1538,8 @@ const SpecStudioPage = () => {
     trigger: '',
     doc_impact: '',
     code_impact: '',
+    issue_key: '',
+    issue_url: '',
   });
 
   const loadAll = useCallback(async () => {
@@ -1699,11 +1836,95 @@ const SpecStudioPage = () => {
       id: nextTaskId(draft.tasks_json),
       title,
       files: newTaskFiles.trim(),
+      details: '',
       done: false,
     };
     updateDraft({ tasks_json: [...(draft.tasks_json || []), nextTask] });
     setNewTaskTitle('');
     setNewTaskFiles('');
+  };
+
+  const handleSaveTaskDetail = async (updatedTask) => {
+    if (!draft) return;
+    const prevTask = (draft.tasks_json || []).find((item) => item.id === updatedTask.id);
+    const nextTasks = (draft.tasks_json || []).map((item) =>
+      item.id === updatedTask.id
+        ? {
+            ...item,
+            title: updatedTask.title.trim() || item.title,
+            files: updatedTask.files.trim(),
+            details: updatedTask.details,
+            done: Boolean(updatedTask.done),
+          }
+        : item
+    );
+    let nextChanges = draft.changes_json || [];
+    if (prevTask?.change_id) {
+      nextChanges = nextChanges.map((c) =>
+        c.id === prevTask.change_id
+          ? { ...c, status: updatedTask.done ? 'done' : (c.status === 'done' ? 'approved' : c.status) }
+          : c
+      );
+    }
+    const nextDraft = { ...draft, tasks_json: nextTasks, changes_json: nextChanges };
+    setDraft(nextDraft);
+    const ok = await handleSave(nextDraft);
+    if (ok) setSelectedTask(null);
+  };
+
+  const handleToggleTask = (task) => {
+    if (!draft) return;
+    const nextDone = !task.done;
+    const nextTasks = (draft.tasks_json || []).map((item) =>
+      item.id === task.id ? { ...item, done: nextDone } : item
+    );
+    let nextChanges = draft.changes_json || [];
+    if (task.change_id) {
+      nextChanges = nextChanges.map((c) =>
+        c.id === task.change_id
+          ? { ...c, status: nextDone ? 'done' : (c.status === 'done' ? 'approved' : c.status) }
+          : c
+      );
+    }
+    updateDraft({ tasks_json: nextTasks, changes_json: nextChanges });
+  };
+
+  const handleConvertChangeToTask = async (change) => {
+    if (!draft || !change) return;
+    const existing = (draft.tasks_json || []).find((t) => t.change_id === change.id);
+    if (existing) {
+      setActiveStep('build');
+      setSelectedTask(existing);
+      return;
+    }
+    const detailLines = [
+      `Ref Change: ${change.id} (${change.type})`,
+      change.trigger && change.trigger !== '-' ? `Trigger: ${change.trigger}` : '',
+      change.doc_impact && change.doc_impact !== '-' ? `Doc Impact: ${change.doc_impact}` : '',
+      change.issue_key ? `External Issue: ${change.issue_key}` : '',
+      change.issue_url ? `Issue URL: ${change.issue_url}` : '',
+    ].filter(Boolean);
+    const newTask = {
+      id: nextTaskId(draft.tasks_json),
+      title: `[${change.id}] ${change.title}`,
+      files: change.code_impact && change.code_impact !== '-' ? change.code_impact : '',
+      details: detailLines.join('\n'),
+      change_id: change.id,
+      done: change.status === 'done',
+    };
+    const nextChanges = (draft.changes_json || []).map((c) =>
+      c.id === change.id && c.status === 'proposed' ? { ...c, status: 'approved' } : c
+    );
+    const nextDraft = {
+      ...draft,
+      tasks_json: [...(draft.tasks_json || []), newTask],
+      changes_json: nextChanges,
+    };
+    setDraft(nextDraft);
+    const ok = await handleSave(nextDraft, true);
+    if (ok) {
+      push(`${change.id} ditambahkan sebagai ${newTask.id} di tab Build.`, 'success', 'Linked');
+    }
   };
 
   const handleAddChange = (e) => {
@@ -1718,10 +1939,20 @@ const SpecStudioPage = () => {
       trigger: newChange.trigger.trim() || '-',
       doc_impact: newChange.doc_impact.trim() || '-',
       code_impact: newChange.code_impact.trim() || '-',
+      issue_key: newChange.issue_key.trim(),
+      issue_url: newChange.issue_url.trim(),
       status: 'proposed',
     };
     updateDraft({ changes_json: [entry, ...(draft.changes_json || [])] });
-    setNewChange({ type: 'bug', title: '', trigger: '', doc_impact: '', code_impact: '' });
+    setNewChange({
+      type: 'bug',
+      title: '',
+      trigger: '',
+      doc_impact: '',
+      code_impact: '',
+      issue_key: '',
+      issue_url: '',
+    });
   };
 
   const projectScopedItems = useMemo(() => {
@@ -1889,7 +2120,7 @@ const SpecStudioPage = () => {
           <div className="rey-spec-panel">
             {activeStep === 'plan' && (
               <div>
-                <div className="rey-spec-panel-head">
+                <div className="rey-spec-panel-head" style={{ marginBottom: '12px' }}>
                   <div className="rey-sub-switch" role="tablist">
                     <button
                       type="button"
@@ -1906,37 +2137,47 @@ const SpecStudioPage = () => {
                       SPEC.md
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    className="rey-pill-btn rey-pill-secondary"
-                    onClick={() =>
-                      planSubTab === 'prd'
-                        ? handleCopyPrompt('plan', 'Plan')
-                        : handleCopyPrompt('review', 'Spec Review')
-                    }
-                  >
-                    {Icons.copy}
-                    <span>{planSubTab === 'prd' ? 'Copy Plan Prompt' : 'Copy Review Prompt'}</span>
-                  </button>
                 </div>
 
                 {planSubTab === 'prd' ? (
-                  <textarea
-                    rows={18}
-                    spellCheck={false}
-                    className="rey-mono-textarea rey-spec-editor"
+                  <SpecMarkdownView
+                    title={`${draft.title} / PRD.md`}
                     value={draft.prd_md || ''}
-                    onChange={(e) => updateDraft({ prd_md: e.target.value })}
+                    onChange={(val) => updateDraft({ prd_md: val })}
                     placeholder="Masalah, tujuan, non-goals, user stories, dan open questions..."
+                    onSave={() => handleSave()}
+                    saving={saving}
+                    dirty={dirty}
+                    extraActions={
+                      <button
+                        type="button"
+                        className="rey-pill-btn rey-pill-secondary rey-btn-sm"
+                        onClick={() => handleCopyPrompt('plan', 'Plan')}
+                      >
+                        {Icons.copy}
+                        <span>Copy Plan Prompt</span>
+                      </button>
+                    }
                   />
                 ) : (
-                  <textarea
-                    rows={18}
-                    spellCheck={false}
-                    className="rey-mono-textarea rey-spec-editor"
+                  <SpecMarkdownView
+                    title={`${draft.title} / SPEC.md`}
                     value={draft.spec_md || ''}
-                    onChange={(e) => updateDraft({ spec_md: e.target.value })}
+                    onChange={(val) => updateDraft({ spec_md: val })}
                     placeholder="Kontrak API, database, validasi, edge cases, dan acceptance criteria..."
+                    onSave={() => handleSave()}
+                    saving={saving}
+                    dirty={dirty}
+                    extraActions={
+                      <button
+                        type="button"
+                        className="rey-pill-btn rey-pill-secondary rey-btn-sm"
+                        onClick={() => handleCopyPrompt('review', 'Spec Review')}
+                      >
+                        {Icons.copy}
+                        <span>Copy Review Prompt</span>
+                      </button>
+                    }
                   />
                 )}
               </div>
@@ -1944,26 +2185,30 @@ const SpecStudioPage = () => {
 
             {activeStep === 'flow' && (
               <div>
-                <div className="rey-spec-panel-head">
+                <div className="rey-spec-panel-head" style={{ marginBottom: '12px' }}>
                   <div>
                     <h3>Flow Diagram &amp; Failure Path</h3>
-                    <p>Tulis diagram Mermaid beserta kondisi gagal / fallback.</p>
+                    <p>Diagram Mermaid beserta kondisi gagal / fallback.</p>
                   </div>
-                  <button
-                    type="button"
-                    className="rey-pill-btn rey-pill-secondary"
-                    onClick={() => handleCopyPrompt('flow', 'Flow Diagram')}
-                  >
-                    {Icons.copy}
-                    <span>Copy Flow Prompt</span>
-                  </button>
                 </div>
-                <textarea
-                  rows={18}
-                  spellCheck={false}
-                  className="rey-mono-textarea rey-spec-editor"
+                <SpecMarkdownView
+                  title={`${draft.title} / FLOW.md`}
                   value={draft.flow_md || ''}
-                  onChange={(e) => updateDraft({ flow_md: e.target.value })}
+                  onChange={(val) => updateDraft({ flow_md: val })}
+                  placeholder="Tulis diagram Mermaid dan matriks failure path..."
+                  onSave={() => handleSave()}
+                  saving={saving}
+                  dirty={dirty}
+                  extraActions={
+                    <button
+                      type="button"
+                      className="rey-pill-btn rey-pill-secondary rey-btn-sm"
+                      onClick={() => handleCopyPrompt('flow', 'Flow Diagram')}
+                    >
+                      {Icons.copy}
+                      <span>Copy Flow Prompt</span>
+                    </button>
+                  }
                 />
               </div>
             )}
@@ -2009,21 +2254,46 @@ const SpecStudioPage = () => {
                         <input
                           type="checkbox"
                           checked={Boolean(t.done)}
-                          onChange={() =>
-                            updateDraft({
-                              tasks_json: tasks.map((item) =>
-                                item.id === t.id ? { ...item, done: !item.done } : item
-                              ),
-                            })
-                          }
+                          onChange={() => handleToggleTask(t)}
                         />
                         <span className="rey-spec-task-id">{t.id}</span>
                       </label>
-                      <div className="rey-spec-task-body">
-                        <strong>{t.title}</strong>
+                      <div
+                        className="rey-spec-task-body rey-spec-task-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedTask(t)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedTask(t);
+                          }
+                        }}
+                      >
+                        <div className="rey-spec-task-title-row">
+                          <strong>{t.title}</strong>
+                          {t.change_id && (
+                            <span className="rey-spec-task-id">{t.change_id}</span>
+                          )}
+                          {(t.details || t.description) && (
+                            <span className="rey-spec-detail-dot">Detail</span>
+                          )}
+                        </div>
                         {t.files && <code>{t.files}</code>}
+                        {(t.details || t.description) && (
+                          <p className="rey-spec-task-preview">
+                            {String(t.details || t.description).trim()}
+                          </p>
+                        )}
                       </div>
                       <div className="rey-spec-task-actions">
+                        <button
+                          type="button"
+                          className="rey-pill-btn rey-pill-secondary rey-btn-sm"
+                          onClick={() => setSelectedTask(t)}
+                        >
+                          <span>Detail</span>
+                        </button>
                         <button
                           type="button"
                           className="rey-pill-btn rey-pill-secondary rey-btn-sm"
@@ -2066,7 +2336,7 @@ const SpecStudioPage = () => {
                   </button>
                 </div>
 
-                <form className="rey-spec-change-form" onSubmit={handleAddChange}>
+                <form className="rey-spec-change-form-v2" onSubmit={handleAddChange}>
                   <select
                     className="rey-input"
                     value={newChange.type}
@@ -2102,7 +2372,21 @@ const SpecStudioPage = () => {
                     className="rey-input"
                     value={newChange.code_impact}
                     onChange={(e) => setNewChange((p) => ({ ...p, code_impact: e.target.value }))}
-                    placeholder="Dampak kode"
+                    placeholder="Dampak kode / file"
+                  />
+                  <input
+                    type="text"
+                    className="rey-input rey-mono-input"
+                    value={newChange.issue_key}
+                    onChange={(e) => setNewChange((p) => ({ ...p, issue_key: e.target.value }))}
+                    placeholder="Issue key (opsional: TM-12)"
+                  />
+                  <input
+                    type="url"
+                    className="rey-input"
+                    value={newChange.issue_url}
+                    onChange={(e) => setNewChange((p) => ({ ...p, issue_url: e.target.value }))}
+                    placeholder="URL Jira / GitHub (opsional)"
                   />
                   <button type="submit" className="rey-pill-btn rey-pill-primary">Log</button>
                 </form>
@@ -2111,13 +2395,29 @@ const SpecStudioPage = () => {
                   {changes.length === 0 && (
                     <div className="rey-spec-empty">Belum ada bug atau change request. Siap di-audit &amp; ditandai Done.</div>
                   )}
-                  {changes.map((c) => (
+                  {changes.map((c) => {
+                    const linkedTask = tasks.find((t) => t.change_id === c.id);
+                    return (
                     <div key={c.id} className="rey-spec-change-card">
                       <div className="rey-spec-change-head">
                         <div className="rey-spec-change-title">
                           <span className="rey-spec-task-id">{c.id}</span>
                           <span className={`rey-spec-type-tag is-${c.type}`}>{c.type}</span>
                           <strong>{c.title}</strong>
+                          {(c.issue_key || c.issue_url) && (
+                            c.issue_url ? (
+                              <a
+                                href={c.issue_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rey-spec-issue-link"
+                              >
+                                {c.issue_key || 'Issue'}
+                              </a>
+                            ) : (
+                              <span className="rey-spec-issue-link">{c.issue_key}</span>
+                            )
+                          )}
                         </div>
                         <div className="rey-spec-task-actions">
                           <select
@@ -2136,6 +2436,13 @@ const SpecStudioPage = () => {
                             <option value="done">done</option>
                             <option value="rejected">rejected</option>
                           </select>
+                          <button
+                            type="button"
+                            className="rey-pill-btn rey-pill-secondary rey-btn-sm"
+                            onClick={() => handleConvertChangeToTask(c)}
+                          >
+                            <span>{linkedTask ? `-> ${linkedTask.id}` : 'Jadikan Task'}</span>
+                          </button>
                           <button
                             type="button"
                             className="rey-pill-btn rey-pill-secondary rey-btn-sm"
@@ -2163,7 +2470,8 @@ const SpecStudioPage = () => {
                         <span><strong>Code:</strong> {c.code_impact || '-'}</span>
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
             )}
@@ -2216,6 +2524,14 @@ const SpecStudioPage = () => {
             saving={saving}
             onApply={handleApplyInfo}
             onClose={() => !saving && setEditInfoOpen(false)}
+          />
+          <TaskDetailDrawer
+            open={Boolean(selectedTask)}
+            task={selectedTask}
+            saving={saving}
+            onSave={handleSaveTaskDetail}
+            onCopyPrompt={(t) => handleCopyPrompt('execute_task', `Execute ${t.id}`, { task: t })}
+            onClose={() => !saving && setSelectedTask(null)}
           />
           <ProjectDrawer
             open={projectDrawerOpen}

@@ -1856,6 +1856,12 @@ function renderTasksMarkdown(ws) {
       const box = t.done ? '[x]' : '[ ]';
       const files = t.files ? ` (files: ${t.files})` : '';
       lines.push(`- ${box} ${t.id}: ${t.title}${files}`);
+      const detail = String(t.details || t.description || '').trim();
+      if (detail) {
+        for (const dLine of detail.split(/\r?\n/)) {
+          lines.push(`  ${dLine}`);
+        }
+      }
     }
   }
   lines.push('');
@@ -1873,6 +1879,9 @@ function renderChangesMarkdown(ws) {
       lines.push(`- **Trigger:** ${c.trigger || ''}`);
       lines.push(`- **Dampak Dokumen:** ${c.doc_impact || '-'}`);
       lines.push(`- **Dampak Kode:** ${c.code_impact || '-'}`);
+      if (c.issue_key || c.issue_url) {
+        lines.push(`- **External Issue:** ${c.issue_key || ''}${c.issue_url ? ` (${c.issue_url})` : ''}`.trim());
+      }
       lines.push('');
     }
   }
