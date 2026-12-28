@@ -225,6 +225,29 @@ export async function fetchSpecProjects({ slug } = {}, overrides = {}) {
   }
 }
 
+export async function upsertSpecProject(payload, overrides = {}) {
+  const cfg = { ...defaultConfig, ...overrides };
+  if (!cfg.vaultApiToken) {
+    throw new Error('SPEC_VAULT_API_TOKEN is not set. Configure token to sync projects to CMS.');
+  }
+  const res = await fetch(`${cfg.cmsBaseUrl}/api/v1/spec-projects/upsert`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.vaultApiToken}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...mcpHeaders(cfg),
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(cfg.requestTimeoutMs || 8000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `CMS returned HTTP ${res.status}`);
+  }
+  return data;
+}
+
 export async function upsertSpecWorkspace(payload, overrides = {}) {
   const cfg = { ...defaultConfig, ...overrides };
   if (!cfg.vaultApiToken) {

@@ -9,6 +9,29 @@ const SPEC_MODES = new Set(['lite', 'full']);
 const CHANGE_TYPES = new Set(['bug', 'spec_gap', 'change_request']);
 const CHANGE_STATUSES = new Set(['proposed', 'approved', 'rejected', 'done']);
 
+const STACK_PRESET_MAP = {
+  'laravel-livewire': 'laravel-livewire',
+  laravel: 'laravel-livewire',
+  livewire: 'laravel-livewire',
+  'nodejs-express': 'nodejs-express',
+  node: 'nodejs-express',
+  nodejs: 'nodejs-express',
+  express: 'nodejs-express',
+  'go-backend': 'go-backend',
+  go: 'go-backend',
+  golang: 'go-backend',
+  'nextjs-web': 'nextjs-web',
+  next: 'nextjs-web',
+  nextjs: 'nextjs-web',
+  react: 'nextjs-web',
+  general: 'general',
+};
+
+function normalizeStackPreset(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  return STACK_PRESET_MAP[key] || 'general';
+}
+
 const mcpLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 120,
@@ -87,6 +110,26 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: { slug: { type: 'string', description: 'Master project slug' } },
+      required: ['slug'],
+    },
+  },
+  {
+    name: 'cms_project_upsert',
+    description: 'Create or update a Master Project (name, repo_name, stack_preset, description, rules_md, architecture_md) in Spec Studio.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Master project slug (kebab-case)' },
+        name: { type: 'string', description: 'Display name (required when creating)' },
+        repo_name: { type: 'string' },
+        stack_preset: {
+          type: 'string',
+          description: 'laravel-livewire (or laravel), nodejs-express, go-backend, nextjs-web, general',
+        },
+        description: { type: 'string' },
+        rules_md: { type: 'string' },
+        architecture_md: { type: 'string' },
+      },
       required: ['slug'],
     },
   },
@@ -214,6 +257,49 @@ async function executeTool(name, args = {}) {
     );
     if (!rows.length) return toolJson({ error: `Master project "${slug}" not found.` }, true);
     return toolJson({ project: rows[0] });
+  }
+
+  if (name === 'cms_project_upsert') {
+    const slug = slugify(args.slug || args.name || '').slice(0, 120);
+    if (!slug) return toolJson({ error: 'Valid slug or name is required.' }, true);
+
+    const existingRows = await query(`SELECT * FROM spec_projects WHERE slug = ? LIMIT 1`, [slug]);
+    if (existingRows.length) {
+      const cur = existingRows[0];
+      const projName = args.name !== undefined && String(args.name).trim()
+        ? String(args.name).trim().slice(0, 180)
+        : cur.name;
+      const repoName = args.repo_name !== undefined ? String(args.repo_name).trim().slice(0, 160) : (cur.repo_name || '');
+      const stackPreset = args.stack_preset !== undefined && String(args.stack_preset).trim()
+        ? normalizeStackPreset(args.stack_preset)
+        : (cur.stack_preset || 'general');
+      const description = args.description !== undefined ? String(args.description).trim().slice(0, 2000) : (cur.description || '');
+      const rulesMd = args.rules_md !== undefined ? String(args.rules_md) : (cur.rules_md || '');
+      const archMd = args.architecture_md !== undefined ? String(args.architecture_md) : (cur.architecture_md || '');
+
+      await query(
+        `UPDATE spec_projects
+         SET name = ?, repo_name = ?, stack_preset = ?, description = ?, rules_md = ?, architecture_md = ?
+         WHERE id = ?`,
+        [projName, repoName, stackPreset, description, rulesMd, archMd, cur.id]
+      );
+      const rows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [cur.id]);
+      return toolJson({ action: 'updated', project: rows[0] });
+    }
+
+    const projName = String(args.name || '').trim().slice(0, 180);
+    if (!projName) return toolJson({ error: 'name is required when creating a new master project.' }, true);
+    const repoName = String(args.repo_name || slug).trim().slice(0, 160);
+    const stackPreset = normalizeStackPreset(args.stack_preset);
+    const description = String(args.description || '').trim().slice(0, 2000);
+
+    const result = await query(
+      `INSERT INTO spec_projects (slug, name, repo_name, stack_preset, description, rules_md, architecture_md)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [slug, projName, repoName, stackPreset, description, String(args.rules_md || ''), String(args.architecture_md || '')]
+    );
+    const rows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [result.insertId]);
+    return toolJson({ action: 'created', project: rows[0] });
   }
 
   if (name === 'cms_specs_list') {

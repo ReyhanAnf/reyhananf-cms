@@ -14,6 +14,7 @@ import {
   fetchVaultItems,
   pushSpecChange,
   sendMcpPing,
+  upsertSpecProject,
   upsertSpecWorkspace,
 } from './cmsClient.js';
 import {
@@ -264,6 +265,24 @@ server.tool(
       };
     }
     return jsonResult({ source: res.source, project: item });
+  }
+);
+
+server.tool(
+  'cms_project_upsert',
+  'Create or update a Master Project (rules_md, architecture_md, stack_preset) in Spec Studio on reyhananf-cms.',
+  {
+    slug: z.string().min(1),
+    name: z.string().optional(),
+    repo_name: z.string().optional(),
+    stack_preset: z.string().optional(),
+    description: z.string().optional(),
+    rules_md: z.string().optional(),
+    architecture_md: z.string().optional(),
+  },
+  async (args) => {
+    const result = await upsertSpecProject(args);
+    return jsonResult(result);
   }
 );
 

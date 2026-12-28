@@ -38,6 +38,7 @@ Klasifikasikan setiap laporan sebelum menyentuh kode:
 
 ## 4. Sinkronisasi Balik ke Spec Studio (Saat Final)
 Ketika hasil diskusi atau perubahan sudah final:
+- **Daftarkan/update Master Project (jika belum ada):** panggil \`cms_project_upsert\` dengan \`slug\`, \`name\`, \`repo_name\`, \`stack_preset\`, \`description\`, \`rules_md\`, dan \`architecture_md\`.
 - **Simpan/perbarui fitur:** panggil \`cms_spec_upsert\` dengan \`project_slug\`, \`slug\`, \`title\`, \`stage\`, \`prd_md\`, \`spec_md\`, \`flow_md\`, dan \`tasks_json\`.
 - **Catat bug/spec_gap/CR:** panggil \`cms_spec_log_change\` dengan \`slug\`, \`type\`, \`title\`, \`trigger\`, \`doc_impact\`, \`code_impact\`, dan \`status\`.
 - Laporkan kembali slug fitur dan ringkasan apa yang disimpan.

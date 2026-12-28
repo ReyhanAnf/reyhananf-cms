@@ -484,6 +484,29 @@ function requireVaultApiToken(req, res) {
   return true;
 }
 
+const STACK_PRESET_MAP = {
+  'laravel-livewire': 'laravel-livewire',
+  laravel: 'laravel-livewire',
+  livewire: 'laravel-livewire',
+  'nodejs-express': 'nodejs-express',
+  node: 'nodejs-express',
+  nodejs: 'nodejs-express',
+  express: 'nodejs-express',
+  'go-backend': 'go-backend',
+  go: 'go-backend',
+  golang: 'go-backend',
+  'nextjs-web': 'nextjs-web',
+  next: 'nextjs-web',
+  nextjs: 'nextjs-web',
+  react: 'nextjs-web',
+  general: 'general',
+};
+
+function normalizeStackPreset(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  return STACK_PRESET_MAP[key] || 'general';
+}
+
 router.get('/spec-projects', vaultLimiter, async (req, res) => {
   if (!requireVaultApiToken(req, res)) return;
   recordMcpClient(req, 'projects:read');
@@ -503,6 +526,64 @@ router.get('/spec-projects', vaultLimiter, async (req, res) => {
   } catch (err) {
     console.error('[api/spec-projects] Error:', err);
     res.status(500).json({ error: 'Failed to load master projects' });
+  }
+});
+
+router.post('/spec-projects/upsert', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'projects:upsert');
+  try {
+    const b = req.body || {};
+    const slug = slugify(b.slug || b.name || '').slice(0, 120);
+    if (!slug) {
+      res.status(400).json({ error: 'Valid slug or name is required.' });
+      return;
+    }
+
+    const existingRows = await query(`SELECT * FROM spec_projects WHERE slug = ? LIMIT 1`, [slug]);
+    if (existingRows.length) {
+      const cur = existingRows[0];
+      const name = b.name !== undefined && String(b.name).trim() ? String(b.name).trim().slice(0, 180) : cur.name;
+      const repoName = b.repo_name !== undefined ? String(b.repo_name).trim().slice(0, 160) : (cur.repo_name || '');
+      const stackPreset = b.stack_preset !== undefined && String(b.stack_preset).trim()
+        ? normalizeStackPreset(b.stack_preset)
+        : (cur.stack_preset || 'general');
+      const description = b.description !== undefined ? String(b.description).trim().slice(0, 2000) : (cur.description || '');
+      const rulesMd = b.rules_md !== undefined ? String(b.rules_md) : (cur.rules_md || '');
+      const archMd = b.architecture_md !== undefined ? String(b.architecture_md) : (cur.architecture_md || '');
+
+      await query(
+        `UPDATE spec_projects
+         SET name = ?, repo_name = ?, stack_preset = ?, description = ?, rules_md = ?, architecture_md = ?
+         WHERE id = ?`,
+        [name, repoName, stackPreset, description, rulesMd, archMd, cur.id]
+      );
+      const rows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [cur.id]);
+      res.json({ action: 'updated', project: rows[0] });
+      return;
+    }
+
+    const name = String(b.name || '').trim().slice(0, 180);
+    if (!name) {
+      res.status(400).json({ error: 'name is required when creating a new master project.' });
+      return;
+    }
+    const repoName = String(b.repo_name || slug).trim().slice(0, 160);
+    const stackPreset = normalizeStackPreset(b.stack_preset);
+    const description = String(b.description || '').trim().slice(0, 2000);
+    const rulesMd = String(b.rules_md || '');
+    const archMd = String(b.architecture_md || '');
+
+    const result = await query(
+      `INSERT INTO spec_projects (slug, name, repo_name, stack_preset, description, rules_md, architecture_md)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [slug, name, repoName, stackPreset, description, rulesMd, archMd]
+    );
+    const rows = await query(`SELECT * FROM spec_projects WHERE id = ? LIMIT 1`, [result.insertId]);
+    res.status(201).json({ action: 'created', project: rows[0] });
+  } catch (err) {
+    console.error('[api/spec-projects/upsert] Error:', err);
+    res.status(500).json({ error: 'Failed to upsert master project.' });
   }
 });
 
