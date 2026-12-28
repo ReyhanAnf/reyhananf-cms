@@ -754,7 +754,7 @@ const EditSpecInfoDrawer = ({ open, draft, projects, saving, onApply, onClose })
 const ConnectMcpDrawer = ({ open, activeProject, onClose, onCopy, onNotify }) => {
   const [info, setInfo] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [clientTab, setClientTab] = useState('json');
+  const [clientTab, setClientTab] = useState('remote_json');
   const [envTab, setEnvTab] = useState('current');
   const [installTab, setInstallTab] = useState('antigravity');
   const [localToken, setLocalToken] = useState('');
@@ -851,16 +851,43 @@ const ConnectMcpDrawer = ({ open, activeProject, onClose, onCopy, onNotify }) =>
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const targetUrl = isLocalHost && envTab === 'prod' ? 'https://cms.reyhananf.web.id' : currentOrigin;
-  const mcpPath = info?.mcp_entry_path || 'd:/07_PROJECTS/Personal/reyhananf-cms/tools/spec-mcp/src/index.js';
-  const wsRoot = info?.workspace_root || 'd:/07_PROJECTS/Personal/reyhananf-cms';
+  const mcpUrl = `${targetUrl}/api/v1/mcp`;
+  const mcpPath = isLocalHost && info?.mcp_entry_path
+    ? info.mcp_entry_path
+    : '<LOCAL_PATH>/reyhananf-cms/tools/spec-mcp/src/index.js';
+  const wsRoot = isLocalHost && info?.workspace_root
+    ? info.workspace_root
+    : '<TARGET_PROJECT_ROOT>';
   const tokenValue = localToken.trim() || '<YOUR_VAULT_API_TOKEN>';
   const skillSlug = info?.skill?.slug || 'spec-studio-workflow';
   const skillUrl = `${targetUrl}/api/v1/skills/${skillSlug}/skill.md`;
   const connections = Array.isArray(info?.connections) ? info.connections : [];
   const onlineCount = Number(info?.online_count || 0);
 
-  const configSnippet = clientTab === 'json'
+  const configSnippet = clientTab === 'remote_json'
     ? JSON.stringify(
+        {
+          mcpServers: {
+            'reyhananf-spec': {
+              url: mcpUrl,
+              headers: {
+                Authorization: `Bearer ${tokenValue}`,
+                'X-MCP-Client-Name': 'antigravity',
+              },
+            },
+          },
+        },
+        null,
+        2
+      )
+    : clientTab === 'remote_toml'
+    ? `[mcp_servers.reyhananf-spec]
+url = "${mcpUrl}"
+
+[mcp_servers.reyhananf-spec.http_headers]
+Authorization = "Bearer ${tokenValue}"
+X-MCP-Client-Name = "codex"`
+    : JSON.stringify(
         {
           mcpServers: {
             'reyhananf-spec': {
@@ -877,16 +904,7 @@ const ConnectMcpDrawer = ({ open, activeProject, onClose, onCopy, onNotify }) =>
         },
         null,
         2
-      )
-    : `[mcp_servers.reyhananf-spec]
-command = "node"
-args = ["${mcpPath}"]
-
-[mcp_servers.reyhananf-spec.env]
-SPEC_CMS_BASE_URL = "${targetUrl}"
-SPEC_VAULT_API_TOKEN = "${tokenValue}"
-SPEC_WORKSPACE_ROOT = "${wsRoot}"
-SPEC_CLIENT_NAME = "codex"`;
+      );
 
   const installCmds = {
     antigravity: `New-Item -ItemType Directory -Force -Path ".agents\\skills\\${skillSlug}" | Out-Null; Invoke-WebRequest -Uri "${skillUrl}" -OutFile ".agents\\skills\\${skillSlug}\\SKILL.md"`,
@@ -897,6 +915,54 @@ SPEC_CLIENT_NAME = "codex"`;
 
   const genTokenCmd = `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`;
   const projSlug = activeProject?.slug || '<project-slug>';
+  const remoteJsonForPrompt = JSON.stringify(
+    {
+      mcpServers: {
+        'reyhananf-spec': {
+          url: mcpUrl,
+          headers: {
+            Authorization: `Bearer ${tokenValue}`,
+            'X-MCP-Client-Name': 'antigravity',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const projectContextBlock = activeProject
+    ? [
+        `- Master Project: **${activeProject.name}** (slug: \`${activeProject.slug}\`)`,
+        `- Target Repo: \`${activeProject.repo_name || '-'}\``,
+        `- Stack: ${STACK_MAP[activeProject.stack_preset]?.label || activeProject.stack_preset}`,
+        `- Setelah MCP aktif, panggil \`cms_project_get("${activeProject.slug}")\` untuk memuat aturan terbaru.`,
+      ].join('\n')
+    : `- Belum ada project spesifik yang dipilih. Setelah MCP aktif, panggil \`cms_projects_list()\` lalu tanya saya project mana yang aktif.`;
+
+  const fullSetupPrompt = `# Setup Integrasi Spec Studio MCP + Skill
+
+Tolong hubungkan workspace / AI client ini ke **reyhananf-cms Spec Studio** menggunakan **Remote Streamable HTTP MCP** (tidak butuh clone repo CMS atau path lokal Linux).
+
+## 1. Daftarkan Remote MCP Server
+Tambahkan entry \`reyhananf-spec\` berikut ke konfigurasi MCP client kamu (contoh Antigravity: \`~/.gemini/config/mcp_config.json\`, tanpa menghapus MCP server lain yang sudah ada):
+
+\`\`\`json
+${remoteJsonForPrompt}
+\`\`\`
+
+## 2. Pasang Skill \`spec-studio-workflow\`
+Unduh dan pasang file skill dari URL ini:
+- Skill URL: ${skillUrl}
+- ZIP Pack (opsional): ${targetUrl}/api/v1/skills/${skillSlug}/download
+- Target path Antigravity: \`.agents/skills/${skillSlug}/SKILL.md\` (atau global \`~/.gemini/config/skills/${skillSlug}/SKILL.md\`)
+
+## 3. Konteks Master Project Aktif
+${projectContextBlock}
+
+## 4. Verifikasi & Keamanan
+1. Pastikan tool \`cms_projects_list\`, \`cms_project_get\`, \`cms_spec_upsert\`, dan \`cms_spec_log_change\` terdaftar.
+2. Tarik aturan project dari server dan konfirmasi sudah siap mengikuti alur 4 langkah (Plan -> Flow -> Build -> Bugs & Ship).
+3. Jangan pernah menampilkan ulang token secara plaintext di ringkasan, dan jangan commit token ke git.`;
 
   return (
     <SlideDrawer
@@ -1056,6 +1122,38 @@ SPEC_CLIENT_NAME = "codex"`;
           )}
         </section>
 
+        <section className="rey-connect-section" style={{ borderColor: '#b7d2fb', background: '#f4f8ff' }}>
+          <div className="rey-connect-sec-head">
+            <h3>Quick Connect (1-Click Copy All)</h3>
+            <span className="rey-spec-stage-pill is-building">MCP + Skill + Konteks</span>
+          </div>
+          <p className="rey-connect-hint">
+            Satu tombol copy berisi config Remote MCP, link install Skill, dan konteks Master Project aktif{activeProject ? ` (${activeProject.name})` : ''}. Tinggal paste ke chat AI mana pun.
+          </p>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="rey-pill-btn rey-pill-primary rey-btn-sm"
+              onClick={() => onCopy(fullSetupPrompt, 'Full Setup Prompt (MCP + Skill + Konteks)')}
+            >
+              {Icons.copy}
+              <span>Copy Full Setup Prompt</span>
+            </button>
+          </div>
+          <details style={{ marginTop: '10px' }}>
+            <summary style={{ cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: 'var(--cms-primary)' }}>
+              Preview prompt lengkap
+            </summary>
+            <div className="rey-code-wrap" style={{ marginTop: '8px' }}>
+              <div className="rey-code-head">
+                <span>full-setup-prompt.md</span>
+                <button type="button" onClick={() => onCopy(fullSetupPrompt, 'Full Setup Prompt')}>Copy</button>
+              </div>
+              <pre className="rey-code-block">{fullSetupPrompt}</pre>
+            </div>
+          </details>
+        </section>
+
         <section className="rey-connect-section">
           <div className="rey-connect-sec-head">
             <h3>2. Copy-Paste MCP Config</h3>
@@ -1078,25 +1176,35 @@ SPEC_CLIENT_NAME = "codex"`;
               </div>
             )}
           </div>
-          <div className="rey-sub-switch" style={{ marginBottom: '8px' }}>
+          <p className="rey-connect-hint">
+            Pakai <strong>Remote URL</strong> agar langsung jalan di Windows/Mac/Linux tanpa clone repo CMS dan tanpa path lokal.
+          </p>
+          <div className="rey-sub-switch" style={{ marginBottom: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              className={`rey-sub-switch-btn ${clientTab === 'json' ? 'is-active' : ''}`}
-              onClick={() => setClientTab('json')}
+              className={`rey-sub-switch-btn ${clientTab === 'remote_json' ? 'is-active' : ''}`}
+              onClick={() => setClientTab('remote_json')}
             >
-              Antigravity / Cursor / Claude (JSON)
+              Remote URL (JSON)
             </button>
             <button
               type="button"
-              className={`rey-sub-switch-btn ${clientTab === 'toml' ? 'is-active' : ''}`}
-              onClick={() => setClientTab('toml')}
+              className={`rey-sub-switch-btn ${clientTab === 'remote_toml' ? 'is-active' : ''}`}
+              onClick={() => setClientTab('remote_toml')}
             >
               Codex (TOML)
+            </button>
+            <button
+              type="button"
+              className={`rey-sub-switch-btn ${clientTab === 'local_stdio' ? 'is-active' : ''}`}
+              onClick={() => setClientTab('local_stdio')}
+            >
+              Local Stdio (Opsional)
             </button>
           </div>
           <div className="rey-code-wrap">
             <div className="rey-code-head">
-              <span>{clientTab === 'json' ? 'mcp_config.json' : 'config.toml'}</span>
+              <span>{clientTab === 'remote_toml' ? 'config.toml' : 'mcp_config.json'}</span>
               <button type="button" onClick={() => onCopy(configSnippet, 'MCP config')}>Copy Config</button>
             </div>
             <pre className="rey-code-block">{configSnippet}</pre>

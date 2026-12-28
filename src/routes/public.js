@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { query } from '../db.js';
 import { normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
 import { classifyDevice, extractReferrerHost } from '../lib/telemetry.js';
+import { createMcpRouter } from './mcp.js';
 
 const router = express.Router();
 
@@ -718,5 +719,8 @@ router.post('/mcp/ping', vaultLimiter, async (req, res) => {
   await recordMcpClient(req, action);
   res.json({ ok: true, server_time: new Date().toISOString() });
 });
+
+// Remote stateless Streamable HTTP MCP endpoint (POST /api/v1/mcp)
+router.use('/mcp', createMcpRouter({ verifyBearerToken, recordMcpClient }));
 
 export default router;
