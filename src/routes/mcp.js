@@ -2,7 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { config } from '../config.js';
 import { query } from '../db.js';
-import { isSafeHttpUrl, normalizeStringArray, slugify } from '../lib/sanitize.js';
+import { isSafeHttpUrl, normalizeStringArray, sha256Hex, slugify } from '../lib/sanitize.js';
 import { scanSkillMarkdown } from '../lib/skillScanner.js';
 
 const SPEC_STAGES = new Set(['discovery', 'spec', 'approved', 'in_progress', 'audit', 'done']);
@@ -260,6 +260,37 @@ const MCP_TOOLS = [
         slug: { type: 'string', description: 'Published skill slug stored in reyhananf-cms' },
         content: { type: 'string', description: 'Raw SKILL.md content to scan (optional if slug is provided)' },
       },
+    },
+  },
+  {
+    name: 'cms_skills_list',
+    description: 'List skills registered in reyhananf-cms (draft and published).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['draft', 'published'] },
+        category: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'cms_skill_upsert',
+    description: 'Create or update a skill (SKILL.md + metadata) in reyhananf-cms registry. Defaults to status=draft and returns security scan_report.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Skill slug (kebab-case)' },
+        name: { type: 'string', description: 'Display name' },
+        version: { type: 'string', description: 'Semantic version, default 1.0.0' },
+        category: { type: 'string', description: 'Category, default workflow' },
+        summary: { type: 'string', description: 'Short summary' },
+        skill_md: { type: 'string', description: 'Full SKILL.md content (required on create)' },
+        repo_url: { type: 'string', description: 'Optional source GitHub URL' },
+        install_cmd: { type: 'string', description: 'Optional custom install command' },
+        platforms: { type: 'array', items: { type: 'string' }, description: 'Platform slugs e.g. ["antigravity","claude-code","cursor","codex"]' },
+        status: { type: 'string', enum: ['draft', 'published'], description: 'Default draft for safe review' },
+      },
+      required: ['slug'],
     },
   },
 ];
@@ -605,6 +636,84 @@ async function executeTool(name, args = {}) {
       return toolJson({ error: 'Provide either slug or non-empty content to scan.' }, true);
     }
     return toolJson({ report: scanSkillMarkdown(content, { name: skillName }) });
+  }
+
+  if (name === 'cms_skills_list') {
+    const statusFilter = String(args.status || '').trim().toLowerCase();
+    const catFilter = String(args.category || '').trim().toLowerCase();
+    const rows = await query(
+      `SELECT id, slug, name, version, category, summary, repo_url, download_count, status, updated_at
+       FROM skills
+       ORDER BY updated_at DESC, id DESC`
+    );
+    const items = rows.filter((r) => {
+      if (statusFilter && String(r.status || '').toLowerCase() !== statusFilter) return false;
+      if (catFilter && String(r.category || '').toLowerCase() !== catFilter) return false;
+      return true;
+    });
+    return toolJson({ count: items.length, items });
+  }
+
+  if (name === 'cms_skill_upsert') {
+    const slug = slugify(args.slug || args.name || '').slice(0, 160);
+    if (!slug) return toolJson({ error: 'Valid slug or name is required.' }, true);
+    const existingRows = await query(`SELECT * FROM skills WHERE slug = ? LIMIT 1`, [slug]);
+    const skillMd = args.skill_md !== undefined ? String(args.skill_md) : (existingRows[0]?.skill_md || '');
+    if (!skillMd.trim()) return toolJson({ error: 'skill_md is required.' }, true);
+
+    const checksum = sha256Hex(skillMd);
+    const status = args.status === 'published' || args.status === 'draft'
+      ? args.status
+      : (existingRows[0]?.status || 'draft');
+    const rawRepoUrl = args.repo_url !== undefined ? String(args.repo_url || '').trim().slice(0, 500) : (existingRows[0]?.repo_url || '');
+    const repoUrl = rawRepoUrl && isSafeHttpUrl(rawRepoUrl) ? rawRepoUrl : '';
+    const installCmd = args.install_cmd !== undefined ? String(args.install_cmd || '').trim().slice(0, 600) : (existingRows[0]?.install_cmd || '');
+    const category = String(args.category || existingRows[0]?.category || 'workflow').trim().slice(0, 80) || 'workflow';
+    const version = String(args.version || existingRows[0]?.version || '1.0.0').trim().slice(0, 40) || '1.0.0';
+    const summary = String(args.summary !== undefined ? args.summary : (existingRows[0]?.summary || '')).trim().slice(0, 1000);
+    const skillName = String(args.name || existingRows[0]?.name || slug).trim().slice(0, 180);
+
+    let action = 'created';
+    let skillId = null;
+    if (existingRows.length) {
+      action = 'updated';
+      skillId = existingRows[0].id;
+      await query(
+        `UPDATE skills
+         SET name = ?, version = ?, category = ?, summary = ?, skill_md = ?,
+             checksum_sha256 = ?, repo_url = ?, install_cmd = ?, status = ?
+         WHERE id = ?`,
+        [skillName, version, category, summary, skillMd, checksum, repoUrl || null, installCmd || null, status, skillId]
+      );
+    } else {
+      const result = await query(
+        `INSERT INTO skills (slug, name, version, category, summary, skill_md, checksum_sha256, repo_url, install_cmd, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [slug, skillName, version, category, summary, skillMd, checksum, repoUrl || null, installCmd || null, status]
+      );
+      skillId = result.insertId;
+    }
+
+    if (Array.isArray(args.platforms) && args.platforms.length > 0 && skillId) {
+      const slugs = args.platforms.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean);
+      if (slugs.length > 0) {
+        const platRows = await query(
+          `SELECT id FROM skill_platforms WHERE slug IN (${slugs.map(() => '?').join(',')})`,
+          slugs
+        );
+        for (const pr of platRows) {
+          await query(`INSERT IGNORE INTO skill_platform_map (skill_id, platform_id) VALUES (?, ?)`, [skillId, pr.id]);
+        }
+      }
+    }
+
+    const rows = await query(
+      `SELECT id, slug, name, version, category, summary, checksum_sha256, repo_url, install_cmd, download_count, status, updated_at
+       FROM skills WHERE id = ? LIMIT 1`,
+      [skillId]
+    );
+    const scanReport = scanSkillMarkdown(skillMd, { name: slug });
+    return toolJson({ action, skill: rows[0], scan_report: scanReport });
   }
 
   return toolJson({ error: `Unknown tool: ${name}` }, true);

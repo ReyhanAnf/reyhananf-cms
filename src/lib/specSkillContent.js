@@ -42,6 +42,7 @@ Ketika hasil diskusi atau perubahan sudah final:
 - **Simpan/perbarui fitur:** panggil \`cms_spec_upsert\` dengan \`project_slug\`, \`slug\`, \`title\`, \`stage\`, \`prd_md\`, \`spec_md\`, \`flow_md\`, dan \`tasks_json\`.
 - **Catat bug/spec_gap/CR:** panggil \`cms_spec_log_change\` dengan \`slug\`, \`type\`, \`title\`, \`trigger\`, \`doc_impact\`, \`code_impact\`, \`issue_key\`/\`issue_url\` (opsional), dan \`status\`.
 - **Update status bug/CR setelah fix:** panggil \`cms_spec_update_change\` dengan \`slug\`, \`change_id\`, dan \`status: "done"\`.
+- **Upload / update skill ke registry CMS:** panggil \`cms_skill_upsert\` (default \`status: "draft"\`, otomatis menghasilkan \`checksum_sha256\` dan \`scan_report\`). Cek daftar skill lewat \`cms_skills_list\`.
 - Laporkan kembali slug fitur dan ringkasan apa yang disimpan.
 
 ## 5. Keamanan

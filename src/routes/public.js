@@ -858,6 +858,80 @@ router.post('/mcp/ping', vaultLimiter, async (req, res) => {
   res.json({ ok: true, server_time: new Date().toISOString() });
 });
 
+router.post('/skills/upsert', vaultLimiter, async (req, res) => {
+  if (!requireVaultApiToken(req, res)) return;
+  recordMcpClient(req, 'skills:upsert');
+  try {
+    const b = req.body || {};
+    const slug = slugify(b.slug || b.name || '').slice(0, 160);
+    if (!slug) {
+      res.status(400).json({ error: 'Valid slug or name is required.' });
+      return;
+    }
+    const existingRows = await query(`SELECT * FROM skills WHERE slug = ? LIMIT 1`, [slug]);
+    const skillMd = b.skill_md !== undefined ? String(b.skill_md) : (existingRows[0]?.skill_md || '');
+    if (!skillMd.trim()) {
+      res.status(400).json({ error: 'skill_md is required.' });
+      return;
+    }
+    const checksum = sha256Hex(skillMd);
+    const status = b.status === 'published' || b.status === 'draft'
+      ? b.status
+      : (existingRows[0]?.status || 'draft');
+    const rawRepoUrl = b.repo_url !== undefined ? String(b.repo_url || '').trim().slice(0, 500) : (existingRows[0]?.repo_url || '');
+    const repoUrl = rawRepoUrl && isSafeHttpUrl(rawRepoUrl) ? rawRepoUrl : '';
+    const installCmd = b.install_cmd !== undefined ? String(b.install_cmd || '').trim().slice(0, 600) : (existingRows[0]?.install_cmd || '');
+    const category = String(b.category || existingRows[0]?.category || 'workflow').trim().slice(0, 80) || 'workflow';
+    const version = String(b.version || existingRows[0]?.version || '1.0.0').trim().slice(0, 40) || '1.0.0';
+    const summary = String(b.summary !== undefined ? b.summary : (existingRows[0]?.summary || '')).trim().slice(0, 1000);
+    const name = String(b.name || existingRows[0]?.name || slug).trim().slice(0, 180);
+
+    let action = 'created';
+    let skillId = null;
+    if (existingRows.length) {
+      action = 'updated';
+      skillId = existingRows[0].id;
+      await query(
+        `UPDATE skills
+         SET name = ?, version = ?, category = ?, summary = ?, skill_md = ?,
+             checksum_sha256 = ?, repo_url = ?, install_cmd = ?, status = ?
+         WHERE id = ?`,
+        [name, version, category, summary, skillMd, checksum, repoUrl || null, installCmd || null, status, skillId]
+      );
+    } else {
+      const result = await query(
+        `INSERT INTO skills (slug, name, version, category, summary, skill_md, checksum_sha256, repo_url, install_cmd, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [slug, name, version, category, summary, skillMd, checksum, repoUrl || null, installCmd || null, status]
+      );
+      skillId = result.insertId;
+    }
+
+    if (Array.isArray(b.platforms) && b.platforms.length > 0 && skillId) {
+      const slugs = b.platforms.map((p) => String(p || '').trim().toLowerCase()).filter(Boolean);
+      if (slugs.length > 0) {
+        const platRows = await query(
+          `SELECT id FROM skill_platforms WHERE slug IN (${slugs.map(() => '?').join(',')})`,
+          slugs
+        );
+        for (const pr of platRows) {
+          await query(`INSERT IGNORE INTO skill_platform_map (skill_id, platform_id) VALUES (?, ?)`, [skillId, pr.id]);
+        }
+      }
+    }
+
+    const rows = await query(
+      `SELECT id, slug, name, version, category, summary, checksum_sha256, repo_url, install_cmd, download_count, status, updated_at
+       FROM skills WHERE id = ? LIMIT 1`,
+      [skillId]
+    );
+    res.status(action === 'created' ? 201 : 200).json({ action, skill: rows[0] });
+  } catch (err) {
+    console.error('[api/skills/upsert] Error:', err);
+    res.status(500).json({ error: 'Failed to upsert skill.' });
+  }
+});
+
 // Remote stateless Streamable HTTP MCP endpoint (POST /api/v1/mcp)
 router.use('/mcp', createMcpRouter({ verifyBearerToken, recordMcpClient }));
 
