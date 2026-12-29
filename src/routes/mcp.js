@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { config } from '../config.js';
 import { query } from '../db.js';
 import { isSafeHttpUrl, normalizeStringArray, slugify } from '../lib/sanitize.js';
+import { scanSkillMarkdown } from '../lib/skillScanner.js';
 
 const SPEC_STAGES = new Set(['discovery', 'spec', 'approved', 'in_progress', 'audit', 'done']);
 const SPEC_MODES = new Set(['lite', 'full']);
@@ -248,6 +249,17 @@ const MCP_TOOLS = [
       type: 'object',
       properties: { title_or_id: { type: 'string' } },
       required: ['title_or_id'],
+    },
+  },
+  {
+    name: 'skill_scan',
+    description: 'Run lightweight static security scan on a CMS skill (by slug) or raw SKILL.md content before installing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        slug: { type: 'string', description: 'Published skill slug stored in reyhananf-cms' },
+        content: { type: 'string', description: 'Raw SKILL.md content to scan (optional if slug is provided)' },
+      },
     },
   },
 ];
@@ -577,6 +589,22 @@ async function executeTool(name, args = {}) {
       item: { ...found, tags: normalizeStringArray(found.tags), is_pinned: Boolean(found.is_pinned) },
       placeholders: extractPlaceholders(found.content),
     });
+  }
+
+  if (name === 'skill_scan') {
+    let content = typeof args.content === 'string' ? args.content : '';
+    let skillName = '';
+    if (args.slug) {
+      const slug = String(args.slug).trim();
+      const rows = await query(`SELECT slug, name, skill_md FROM skills WHERE slug = ? LIMIT 1`, [slug]);
+      if (!rows.length) return toolJson({ error: `Skill "${slug}" not found.` }, true);
+      content = rows[0].skill_md || '';
+      skillName = rows[0].slug || rows[0].name || '';
+    }
+    if (!content.trim()) {
+      return toolJson({ error: 'Provide either slug or non-empty content to scan.' }, true);
+    }
+    return toolJson({ report: scanSkillMarkdown(content, { name: skillName }) });
   }
 
   return toolJson({ error: `Unknown tool: ${name}` }, true);

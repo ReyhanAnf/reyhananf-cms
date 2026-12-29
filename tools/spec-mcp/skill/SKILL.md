@@ -47,3 +47,13 @@ Ketika hasil diskusi atau perubahan sudah final:
 ## 5. Keamanan
 - Jangan pernah menampilkan, meng-hardcode, atau meng-commit `VAULT_API_TOKEN` / `SPEC_VAULT_API_TOKEN`.
 - Jangan melakukan `git commit` atau `git push` tanpa perintah eksplisit user.
+
+## 6. Safe Skill Install Gate (Server Scan + Local SkillSpector)
+Setiap kali diminta menginstal skill dari CMS ke device lokal:
+1. **Quick scan di server:** Panggil MCP tool `skill_scan({ slug })` terlebih dulu untuk filter awal.
+2. **Cek scanner lokal `skillspector` (NVIDIA SkillSpector):**
+   - Windows PowerShell: `Get-Command skillspector -ErrorAction SilentlyContinue`
+   - macOS / Linux: `command -v skillspector`
+3. **Jika `skillspector` tersedia:** Unduh file/paket skill ke folder sementara, lalu jalankan scan mendalam dengan `skillspector` sebelum menyalin ke folder skill agent (`.agents/skills/`, `.claude/skills/`, `.cursor/rules/`, atau `.codex/skills/`).
+4. **Stop Gate Keamanan:** Jika `skill_scan` berstatus `high_risk` atau `skillspector` menemukan risiko tinggi/kritis, **berhenti dan laporkan temuan** ke user untuk konfirmasi sebelum memasang.
+5. Jika `skillspector` belum terpasang, informasikan secara singkat bahwa hanya pemeriksaan ringan server yang dijalankan lalu minta konfirmasi user bila ingin lanjut memasang.

@@ -34,6 +34,35 @@ const SmartShow = (props) => {
   const [deleting, setDeleting] = useState(false);
   const [lightbox, setLightbox] = useState(null);
   const [aiPreview, setAiPreview] = useState(null);
+  const [scanReport, setScanReport] = useState(null);
+  const [scanning, setScanning] = useState(false);
+
+  const handleScanSkill = async () => {
+    setScanning(true);
+    try {
+      const res = await fetch('/api/v1/admin/skills/scan', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ skill_id: record?.id }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to scan skill.');
+      setScanReport(data.report);
+      const status = data.report?.status || 'clean';
+      push(
+        status === 'clean'
+          ? 'Quick scan clean. Tetap jalankan SkillSpector lokal bila dari sumber baru.'
+          : `Ditemukan ${data.report?.summary?.total || 0} temuan (${status}).`,
+        status === 'clean' ? 'success' : 'error',
+        'Security Scan'
+      );
+    } catch (err) {
+      push(extractApiError(err, 'Failed to scan skill.'), 'error');
+    } finally {
+      setScanning(false);
+    }
+  };
 
   const title = p.title || p.name || `#${record?.id}`;
   const tags =
@@ -231,6 +260,94 @@ const SmartShow = (props) => {
 
             {resourceId === 'skills' && (
               <>
+                <div className="rey-divider" />
+                <div className="rey-field" style={{ gap: '12px' }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span className="rey-label" style={{ margin: 0 }}>Security Quick Scan (Server)</span>
+                    <button
+                      type="button"
+                      className="rey-pill-btn rey-pill-secondary"
+                      onClick={handleScanSkill}
+                      disabled={scanning}
+                    >
+                      {Icons.lock}
+                      <span>{scanning ? 'Scanning...' : 'Scan Security'}</span>
+                    </button>
+                  </div>
+
+                  {scanReport && (
+                    <div
+                      style={{
+                        border: '1px solid var(--cms-border)',
+                        borderRadius: '12px',
+                        padding: '14px',
+                        background:
+                          scanReport.status === 'high_risk'
+                            ? '#fef3f2'
+                            : scanReport.status === 'warning'
+                            ? '#fffbeb'
+                            : '#f0fdf4',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                      }}
+                    >
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                        <strong style={{ fontSize: '13.5px', color: '#10151e' }}>
+                          Status:{' '}
+                          {scanReport.status === 'high_risk'
+                            ? 'HIGH RISK'
+                            : scanReport.status === 'warning'
+                            ? 'WARNING'
+                            : 'CLEAN'}{' '}
+                          (Score: {scanReport.score}/100)
+                        </strong>
+                        <span style={{ fontSize: '12px', color: '#4d586b' }}>
+                          Critical: {scanReport.summary?.critical || 0} | High: {scanReport.summary?.high || 0} | Medium: {scanReport.summary?.medium || 0}
+                        </span>
+                      </div>
+                      {Array.isArray(scanReport.findings) && scanReport.findings.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {scanReport.findings.map((f, idx) => (
+                            <div
+                              key={`${f.rule_id}-${f.line}-${idx}`}
+                              style={{
+                                background: '#fdfeff',
+                                border: '1px solid var(--cms-border)',
+                                borderRadius: '8px',
+                                padding: '8px 10px',
+                                fontSize: '12px',
+                              }}
+                            >
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+                                <span
+                                  className="rey-spec-task-id"
+                                  style={{
+                                    textTransform: 'uppercase',
+                                    background: f.severity === 'critical' ? '#fdecec' : f.severity === 'high' ? '#fff4e5' : '#edf1f6',
+                                    color: f.severity === 'critical' ? '#b42318' : f.severity === 'high' ? '#9a5700' : '#303948',
+                                  }}
+                                >
+                                  {f.severity}
+                                </span>
+                                <strong>{f.title}</strong>
+                                <span style={{ color: '#4d586b' }}>Line {f.line}</span>
+                              </div>
+                              <code style={{ display: 'block', marginTop: '4px', fontSize: '11px', color: '#10151e', wordBreak: 'break-all' }}>
+                                {f.snippet}
+                              </code>
+                              <div style={{ marginTop: '3px', color: '#4d586b' }}>{f.recommendation}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div style={{ fontSize: '11.5px', color: '#4d586b' }}>
+                        {scanReport.local_deep_scan_hint}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div className="rey-divider" />
                 <div className="rey-field">
                   <span className="rey-label">SKILL.md</span>

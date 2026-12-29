@@ -11,6 +11,7 @@ import { isSafeHttpUrl, normalizeStringArray, sha256Hex, slugify } from '../lib/
 import { triggerPublishWorkflow } from '../lib/github.js';
 import { buildZipBuffer } from '../lib/zip.js';
 import { buildStyledQrSvg } from '../lib/qr.js';
+import { scanSkillMarkdown } from '../lib/skillScanner.js';
 import { grabPageMeta, importSkillFromUrl } from '../lib/externalFetch.js';
 import {
   buildShortUrl,
@@ -2007,6 +2008,35 @@ router.delete('/spec-projects/:id', async (req, res) => {
   } catch (err) {
     console.error('[admin/spec-projects DELETE] Error:', err);
     res.status(500).json({ error: 'Failed to delete master project.' });
+  }
+});
+
+router.post('/skills/scan', async (req, res) => {
+  try {
+    const b = req.body || {};
+    let content = typeof b.content === 'string' ? b.content : '';
+    let skillName = String(b.name || '').trim();
+
+    if (b.skill_id) {
+      const id = Number(b.skill_id);
+      if (!Number.isFinite(id) || id <= 0) {
+        res.status(400).json({ error: 'Invalid skill_id.' });
+        return;
+      }
+      const rows = await query(`SELECT slug, name, skill_md FROM skills WHERE id = ? LIMIT 1`, [id]);
+      if (!rows.length) {
+        res.status(404).json({ error: 'Skill not found.' });
+        return;
+      }
+      content = rows[0].skill_md || '';
+      skillName = rows[0].slug || rows[0].name || '';
+    }
+
+    const report = scanSkillMarkdown(content, { name: skillName });
+    res.json({ report });
+  } catch (err) {
+    console.error('[admin/skills/scan] Error:', err);
+    res.status(500).json({ error: 'Failed to scan skill.' });
   }
 });
 
