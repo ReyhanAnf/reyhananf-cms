@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { slugify } from './sanitize.js';
+import { scanSkillMarkdown } from './skillScanner.js';
 
 const USER_AGENT = 'reyhananf-cms-bot/1.0 (+https://reyhananf.web.id)';
 const ALLOWED_IMG_MIME = new Map([
@@ -267,6 +268,60 @@ function resolveGithubCandidates(rawUrl) {
   return { repoUrl: rawUrl, mdUrls: [rawUrl], jsonUrls: [] };
 }
 
+async function discoverGithubSkillUrls(owner, repo, subPath = '') {
+  const apiHeaders = {
+    'User-Agent': USER_AGENT,
+    Accept: 'application/vnd.github+json',
+  };
+  try {
+    const repoMetaRes = await fetch(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+      headers: apiHeaders,
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!repoMetaRes.ok) return { branch: '', mdUrls: [], jsonUrls: [] };
+    const repoMeta = await repoMetaRes.json();
+    const branch = String(repoMeta?.default_branch || 'main');
+
+    const treeRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      {
+        headers: apiHeaders,
+        signal: AbortSignal.timeout(6500),
+      }
+    );
+    if (!treeRes.ok) return { branch, mdUrls: [], jsonUrls: [] };
+    const treeData = await treeRes.json();
+    const blobs = Array.isArray(treeData?.tree) ? treeData.tree.filter((n) => n.type === 'blob' && typeof n.path === 'string') : [];
+
+    const normSub = String(subPath || '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    const skillMatches = blobs
+      .filter((n) => {
+        const lower = n.path.toLowerCase();
+        const isSkillFile = lower === 'skill.md' || lower.endsWith('/skill.md');
+        if (!isSkillFile) return false;
+        if (normSub && !lower.startsWith(`${normSub}/`) && lower !== normSub) return false;
+        return true;
+      })
+      .sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+
+    if (skillMatches.length > 0) {
+      const mdUrls = skillMatches.slice(0, 3).map(
+        (m) => `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${m.path}`
+      );
+      const jsonUrls = skillMatches.slice(0, 3).map((m) => {
+        const dir = m.path.includes('/') ? m.path.slice(0, m.path.lastIndexOf('/')) : '';
+        const jPath = dir ? `${dir}/skill.json` : 'skill.json';
+        return `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(branch)}/${jPath}`;
+      });
+      return { branch, mdUrls, jsonUrls };
+    }
+
+    return { branch, mdUrls: [], jsonUrls: [] };
+  } catch {
+    return { branch: '', mdUrls: [], jsonUrls: [] };
+  }
+}
+
 export async function importSkillFromUrl(rawUrl) {
   await assertSafePublicUrl(rawUrl);
   const { repoUrl, mdUrls, jsonUrls } = resolveGithubCandidates(rawUrl);
@@ -274,26 +329,63 @@ export async function importSkillFromUrl(rawUrl) {
   let skillMd = '';
   let fetchedMdUrl = '';
   let lastErr = null;
-  for (const candidate of mdUrls) {
+  const candidateJsonUrls = [...jsonUrls];
+
+  const tryFetchMd = async (urls) => {
+    for (const candidate of urls) {
+      try {
+        const { buffer } = await fetchWithLimit(candidate, {
+          timeoutMs: 7000,
+          maxBytes: 512 * 1024,
+          accept: 'text/markdown,text/plain,*/*;q=0.5',
+        });
+        skillMd = buffer.toString('utf8');
+        fetchedMdUrl = candidate;
+        return true;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    return false;
+  };
+
+  let found = await tryFetchMd(mdUrls);
+
+  // Fallback: discover SKILL.md anywhere in a GitHub repo via GitHub API tree
+  if (!found) {
     try {
-      const { buffer } = await fetchWithLimit(candidate, {
-        timeoutMs: 7000,
-        maxBytes: 512 * 1024,
-        accept: 'text/markdown,text/plain,*/*;q=0.5',
-      });
-      skillMd = buffer.toString('utf8');
-      fetchedMdUrl = candidate;
-      break;
+      const parsed = new URL(rawUrl);
+      if (parsed.hostname === 'github.com') {
+        const parts = parsed.pathname.split('/').filter(Boolean);
+        if (parts.length >= 2) {
+          const owner = parts[0];
+          const repo = parts[1].replace(/\.git$/i, '');
+          const subPath = parts[2] === 'tree' && parts.length >= 5 ? parts.slice(4).join('/') : '';
+          const discovered = await discoverGithubSkillUrls(owner, repo, subPath);
+          if (discovered.mdUrls.length > 0) {
+            found = await tryFetchMd(discovered.mdUrls);
+            candidateJsonUrls.unshift(...discovered.jsonUrls);
+          } else if (!found) {
+            throw new Error(
+              `Tidak ditemukan file SKILL.md di repo github.com/${owner}/${repo} (mungkin repo belum memiliki SKILL.md, private, atau salah nama).`
+            );
+          }
+        }
+      }
     } catch (err) {
+      if (err instanceof Error && err.message.includes('Tidak ditemukan file SKILL.md')) {
+        throw err;
+      }
       lastErr = err;
     }
   }
+
   if (!skillMd) {
     throw new Error(lastErr instanceof Error ? lastErr.message : 'Could not fetch SKILL.md from URL.');
   }
 
   let skillJson = null;
-  for (const jUrl of jsonUrls) {
+  for (const jUrl of candidateJsonUrls) {
     try {
       const { buffer } = await fetchWithLimit(jUrl, {
         timeoutMs: 5000,
@@ -313,13 +405,21 @@ export async function importSkillFromUrl(rawUrl) {
   const summary = String(skillJson?.description || fm.description || '').trim().slice(0, 400);
   const version = String(skillJson?.version || fm.version || '1.0.0').slice(0, 40);
   const installCmd = String(skillJson?.install || '').replace('{{platform}}', 'antigravity').slice(0, 500);
-  const warnings = auditSkillText(skillMd);
+  const legacyWarnings = auditSkillText(skillMd);
+  const scanReport = scanSkillMarkdown(skillMd, { name: slug });
+  const warnings = Array.from(
+    new Set([
+      ...legacyWarnings,
+      ...scanReport.findings.map((f) => `[${f.severity.toUpperCase()} L${f.line}] ${f.title}`),
+    ])
+  );
 
   return {
     source_url: fetchedMdUrl,
     audit: {
-      status: warnings.length ? 'review' : 'clean',
+      status: scanReport.status === 'clean' && !legacyWarnings.length ? 'clean' : 'review',
       warnings,
+      scan_report: scanReport,
     },
     skill: {
       name: String(rawName).slice(0, 180),
