@@ -37,6 +37,78 @@ const SmartShow = (props) => {
   const [scanReport, setScanReport] = useState(null);
   const [scanning, setScanning] = useState(false);
 
+  const handleOpenMcpInstallPrompt = () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://cms.reyhananf.web.id';
+    const slug = p.slug || 'skill';
+    const skillMdUrl = `${origin}/api/v1/skills/${encodeURIComponent(slug)}/skill.md`;
+    const downloadUrl = `${origin}/api/v1/skills/${encodeURIComponent(slug)}/download`;
+    const skillJsonMeta = {
+      slug,
+      name: p.name || slug,
+      version: p.version || '1.0.0',
+      category: p.category || 'workflow',
+      summary: p.summary || '',
+      package_file: p.package_file || null,
+      checksum_sha256: p.checksum_sha256 || null,
+      repo_url: p.repo_url || null,
+      install_cmd: p.install_cmd || null,
+      status: p.status || 'published',
+      endpoints: {
+        skill_md: skillMdUrl,
+        download: downloadUrl,
+      },
+    };
+
+    const promptText = `# Install Skill via MCP: \`${slug}\`
+
+Ikuti 4 langkah berurutan ini dengan ketat sebelum memasang skill ke device lokal.
+
+## 1. Cek Koneksi MCP
+1. Pastikan MCP server \`reyhananf-spec\` aktif dan tool \`skill_scan\` tersedia.
+2. Jika MCP belum terhubung, beri tahu saya dulu (Remote URL: \`${origin}/api/v1/mcp\`) atau tanyakan apakah ingin lanjut lewat HTTP download langsung.
+
+## 2. Tata Cara Install
+1. **Jangan langsung pasang ke folder aktif.** Unduh dulu ke folder staging sementara lewat endpoint \`/download\` agar tercatat di statistik unduhan CMS (otomatis mengirim \`.zip\` jika tersedia, atau \`SKILL.md\` jika \`package_file\` bernilai \`null\`):
+   - Download URL (tracked): \`${downloadUrl}\`
+   - Raw preview URL (opsional, tidak menambah counter): \`${skillMdUrl}\`
+2. Setelah **Rule Cek Keamanan (Bagian 4)** lolos, salin ke lokasi target yang saya pilih (tanyakan jika belum jelas):
+   - Antigravity (workspace): \`.agents/skills/${slug}/SKILL.md\`
+   - Antigravity (global): \`~/.gemini/config/skills/${slug}/SKILL.md\`
+   - Claude Code: \`.claude/skills/${slug}/SKILL.md\`
+   - Cursor: \`.cursor/rules/${slug}.mdc\`
+   - Codex: \`.codex/skills/${slug}/SKILL.md\`
+3. Jika \`package_file\` bernilai \`null\` dan di dalam \`SKILL.md\` ada referensi ke \`scripts/\`, \`references/\`, atau \`assets/\`, beri tahu saya bahwa hanya \`SKILL.md\` yang ikut terunduh dan cantumkan \`repo_url\` asalnya.
+
+## 3. Penjelasan JSON Skill
+\`\`\`json
+${JSON.stringify(skillJsonMeta, null, 2)}
+\`\`\`
+Ringkasan field:
+- \`slug\` / \`name\` / \`version\`: identitas dan versi skill.
+- \`category\` & \`summary\`: fungsi utama skill.
+- \`package_file\`: jika \`null\`, CMS hanya menyimpan \`SKILL.md\`; jika terisi, ada bundle ZIP lengkap.
+- \`checksum_sha256\`: hash integritas file untuk memastikan isi tidak berubah.
+- \`repo_url\`: sumber repo asli (berguna bila ada file pendukung seperti \`scripts/\` atau \`references/\`).
+- \`status\`: hanya pasang skill berstatus \`published\` kecuali saya mengizinkan \`draft\`.
+
+## 4. Rule Cek Keamanan (WAJIB SEBELUM INSTALL)
+1. **Scan Cepat Server (MCP):** Panggil tool \`skill_scan({ slug: "${slug}" })\`.
+2. **Cek & Jalankan Scanner Lokal \`skillspector\` (NVIDIA SkillSpector):**
+   - Windows PowerShell: \`Get-Command skillspector -ErrorAction SilentlyContinue\` (tambahkan \`C:\\Users\\<user>\\.local\\bin\` ke PATH bila perlu).
+   - macOS / Linux: \`command -v skillspector\`
+   - Jika tersedia, jalankan scan statis & YARA pada folder staging (tanpa butuh API key LLM):
+     \`skillspector scan --no-llm "<folder-staging>"\`
+   - Jika \`skillspector\` tidak tersedia, beri tahu saya secara eksplisit bahwa hanya quick scan server yang dijalankan.
+3. **Stop Gate:** Jika \`skill_scan\` berstatus \`high_risk\` atau \`skillspector\` menemukan risiko tinggi/kritis, **berhenti**, tampilkan temuannya, dan tunggu konfirmasi saya sebelum menyalin ke folder skill aktif.
+4. Setelah lolos dan terpasang, tampilkan ringkasan: path instalasi, status kedua scanner, dan catatan file referensi yang hilang (bila ada).`;
+
+    setAiPreview({
+      title: `Install Prompt (MCP): ${slug}`,
+      subtitle: 'Urutan: Cek MCP -> Tata Cara Install -> Penjelasan JSON Skill -> Rule Cek Keamanan.',
+      text: promptText,
+    });
+  };
+
   const handleScanSkill = async () => {
     setScanning(true);
     try {
@@ -196,6 +268,16 @@ const SmartShow = (props) => {
                 {Icons.download}
                 <span>Download ZIP</span>
               </a>
+            )}
+            {resourceId === 'skills' && (
+              <button
+                type="button"
+                className="rey-pill-btn rey-pill-primary"
+                onClick={handleOpenMcpInstallPrompt}
+              >
+                {Icons.terminal}
+                <span>Install Prompt (MCP)</span>
+              </button>
             )}
             <button type="button" className="rey-pill-btn rey-pill-secondary" onClick={handleCopyAi}>
               {Icons.copy}
